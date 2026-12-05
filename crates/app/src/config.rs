@@ -63,7 +63,10 @@ impl Config {
             Some(p) => app_dir.join(p),
             None => app_dir.join("config.ini"),
         };
-        let settings = Settings::load(&path).unwrap_or_else(|_| Settings::in_memory());
+        let mut settings = Settings::load(&path).unwrap_or_else(|_| Settings::in_memory());
+        if migrate(&mut settings) {
+            let _ = settings.save();
+        }
         Config { settings, app_dir: app_dir.to_path_buf() }
     }
 
@@ -148,6 +151,36 @@ impl Config {
         }
         self.settings.color("Interface/theme_color", SnipConfig::default().theme)
     }
+}
+
+/// Keys earlier builds of ours wrote under other names than the
+/// reference's (its `Paste2` group, its bulk-confirmation names).
+const RENAMED: &[(&str, &str)] = &[
+    ("Paste/show_shadow", "Paste2/show_shadow"),
+    ("Paste/smooth_scaling", "Paste2/smooth_scaling"),
+    ("Paste/default_opacity", "Paste2/default_opacity"),
+    ("Paste/max_hidden", "Paste2/max_hidden"),
+    ("Paste/flash_on_pasted", "Paste2/flash_on_pasted"),
+    ("Paste/flash_after_switch", "Paste2/flash_after_switch"),
+    ("Paste/do_not_paste_file_path", "Paste2/do_not_paste_file_path"),
+    ("Paste/ignore_text_format", "Paste2/ignore_text_format"),
+    ("Paste/confirm_close_multiple", "Paste/ask_for_confirm_on_bulk_close"),
+    ("Paste/confirm_destroy_multiple", "Paste/ask_for_confirm_on_bulk_destroy"),
+];
+
+/// Moves our old key names to the reference's; true when something moved.
+pub fn migrate(s: &mut Settings) -> bool {
+    let mut changed = false;
+    for (old, new) in RENAMED {
+        if let Some(v) = s.value(old) {
+            if !s.contains(new) {
+                s.set(new, v);
+            }
+            s.remove(old);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// `%NAME%` environment expansion (unknown names stay as written).

@@ -7,11 +7,16 @@
 //!   bool flip_h, flip_v, inverted, grayscale, smooth, shadow, thumbnail, topmost
 //!   QByteArray annotations (sp_paint::codec)
 //!   QByteArray animated source file (null if still; version ≥ 2)
+//!   version ≥ 3: u8 background mode (the reference's 0–4) · u8 r, g, b, a
+//!   (its colour) · bool thumbnail · i32 x, y, w, h (the part shown, image
+//!   pixels after rotation)
 //! ```
+//!
+//! The thumbnail flag of versions 1–2 meant a scaled-down window and is ignored.
 //!
 //! Integers are big-endian (QDataStream conventions, `sp_formats::datastream`).
 
-use sp_core::Point;
+use sp_core::{Point, Rect, Rgba};
 use sp_formats::datastream::{Reader, Writer};
 use sp_image::Order;
 use sp_image::codec::{PngCompression, PngOptions};
@@ -19,7 +24,7 @@ use sp_image::codec::{PngCompression, PngOptions};
 use crate::{Pin, Source};
 
 pub const MAGIC: &[u8; 4] = b"SPPN";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Memory allowed for one window's decoded animation frames.
 pub const ANIMATION_BUDGET: usize = 256 << 20;
 
@@ -32,9 +37,13 @@ pub fn encode<'a>(pins: impl ExactSizeIterator<Item = &'a Pin>) -> Vec<u8> {
     for p in pins {
         let png = sp_image::codec::encode_png(&p.image, &opts).unwrap_or_default();
         w.qbytearray(Some(&png)).i32(p.pos.x).i32(p.pos.y).f64(f64::from(p.zoom)).u8(p.opacity).u32(p.rotation);
-        w.bool(p.flip_h).bool(p.flip_v).bool(p.inverted).bool(p.grayscale).bool(p.smooth).bool(p.shadow).bool(p.thumbnail).bool(p.topmost);
+        w.bool(p.flip_h).bool(p.flip_v).bool(p.inverted).bool(p.grayscale).bool(p.smooth).bool(p.shadow).bool(p.thumbnail()).bool(p.topmost);
         w.qbytearray(Some(&sp_paint::codec::encode(p.scene.items().map(|(_, i)| i))));
         w.qbytearray(p.anim.as_ref().map(|a| a.source.as_slice()));
+        let c = if let crate::Background::Color(c) = p.background { c } else { Rgba::WHITE };
+        w.u8(p.background.index()).u8(c.r).u8(c.g).u8(c.b).u8(c.a);
+        let t = p.thumb.unwrap_or_default();
+        w.bool(p.thumb.is_some()).i32(t.x).i32(t.y).i32(t.width).i32(t.height);
     }
     w.buf
 }
@@ -83,7 +92,7 @@ fn decode_one(r: &mut Reader, version: u32) -> Option<Pin> {
     p.grayscale = r.bool().ok()?;
     p.smooth = r.bool().ok()?;
     p.shadow = r.bool().ok()?;
-    p.thumbnail = r.bool().ok()?;
+    let _old_thumbnail = r.bool().ok()?;
     p.topmost = r.bool().ok()?;
     for it in sp_paint::codec::decode(r.qbytearray().ok()??).ok()? {
         p.scene.add(it);
@@ -95,13 +104,22 @@ fn decode_one(r: &mut Reader, version: u32) -> Option<Pin> {
             }
         }
     }
+    if version >= 3 {
+        let mode = r.u8().ok()?;
+        let c = Rgba::rgba(r.u8().ok()?, r.u8().ok()?, r.u8().ok()?, r.u8().ok()?);
+        p.background = crate::Background::from_index(i64::from(mode), c);
+        let thumb = r.bool().ok()?;
+        let t = Rect::new(r.i32().ok()?, r.i32().ok()?, r.i32().ok()?, r.i32().ok()?);
+        if thumb && t.width > 0 && t.height > 0 {
+            p.thumb = Some(t);
+        }
+    }
     Some(p)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sp_core::Rgba;
     use sp_image::Image;
     use sp_paint::{Box2, Dash, Fill, Item, ItemKind, Pen, Shape};
 
@@ -123,11 +141,15 @@ mod tests {
             fill_color: Rgba::BLACK,
             corner_radius: 0.0,
         }));
+        a.background = crate::Background::Color(Rgba::rgba(1, 2, 3, 200));
+        a.thumb = Some(sp_core::Rect::new(2, 3, 10, 5));
         let b = Pin::new(img, Source::Image, Point::new(5, 6));
         let data = encode([&a, &b].into_iter());
         // A version 1 record (no animation field) still reads: one still
-        // window, its trailing null animation field (4 × 0xFF) removed.
+        // window, its trailing null animation field (4 × 0xFF) and the
+        // version 3 fields (5 + 17 bytes) removed.
         let mut v1 = encode([&b].into_iter());
+        v1.truncate(v1.len() - 22);
         assert_eq!(v1[v1.len() - 4..], [0xFF; 4]);
         v1.truncate(v1.len() - 4);
         v1[4..8].copy_from_slice(&1u32.to_be_bytes());
@@ -139,6 +161,9 @@ mod tests {
         assert_eq!((c.pos, c.zoom, c.opacity, c.rotation, c.flip_v, c.shadow), (a.pos, 1.5, 200, 3, true, false));
         assert_eq!(c.image.pixel(3, 4), a.image.pixel(3, 4));
         assert_eq!(c.scene.len(), 1);
+        assert_eq!(c.background, crate::Background::Color(Rgba::rgba(1, 2, 3, 200)));
+        assert_eq!(c.thumb, Some(sp_core::Rect::new(2, 3, 10, 5)));
+        assert_eq!((back[1].background, back[1].thumb), (crate::Background::Transparent, None));
         // A truncated record keeps the windows before the damage.
         assert_eq!(decode(&data[..data.len() - 10]).len(), 1);
         assert!(decode(b"nope").is_empty() && count(b"SPPN").is_none());

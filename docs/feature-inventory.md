@@ -22,7 +22,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Size label with editable size; units px / dip / pt | units: Pro | P2 | done (click the size to type one; unit button) |
 | | Lock aspect ratio (remembered); rounded corners with radius | Pro | P2 | done (lock button on the size label, remembered; corner button, wheel sets the radius) |
 | | Anchors (threshold, border color), mask color, border width, hide 1×1 | | P2 | done |
-| | Selection thumbnail with configurable shortcut | Pro | P2 | open |
+| | Selection thumbnail with configurable shortcut (image windows: right-drag) | Pro | P2 | done |
 | **Visual aids** | Magnifier (scale, grid, mask/border/anchors, tips) | | P2 | done |
 | | Color picker: RGB/HEX/HSV/HSL/HSI/CMYK, upper-case, without `#`, color space | HSV & others: Pro | P2 | done (C copies, Shift cycles) |
 | | Cross lines (Alt / auto / never), coordinates, key-binding tips, usage tips | | P2 | done (Alt toggles cross lines + selection edges; key-binding tips panel; magnifier hints; usage tips open) |
@@ -53,12 +53,12 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Default annotation tool for snipping | Pro | P2 | done (`Snip/default_tool`) |
 | **Paste sources** | Image, color card, plain text, HTML (text-to-image), file images and paths | | P3 | done (HTML as rich text through `sp-text`; `Paste/ignore_text_format` pastes it as plain text) |
 | | GIF / APNG animation (play, pause, frame step, speed, loop) | | P3 | done (GIF, APNG, animated WebP files; 256 MB frame budget; kept across restarts) |
-| | Drag & drop files; web image auto-download | auto-download: Pro | P3 | partial (files dropped on image windows; web images open) |
+| | Drag & drop files; web image auto-download | auto-download: Pro | P3 | done (OLE drops: files, image data, links with placeholder + WinHTTP download, HTML, text) |
 | | Paste as image / as plain text into other programs | Pro | P3 | done |
 | **Image windows** | Move, magnetic attach, zoom (wheel, keys, presets, custom), opacity | custom zoom: Pro | P3 | done (move, magnetic attach, zoom, presets, custom zoom in percent, opacity) |
 | | Rotate, flip, invert, grayscale | invert/grayscale: Pro | P3 | done |
 | | Reset, thumbnail mode, close/recover/destroy, hide/show all, click-through | | P3 | done |
-| | Shadow, smoothing, stay on top, background modes incl. custom color | custom color: Pro | P3 | partial (custom color via the system color dialog; pseudo-transparent open) |
+| | Shadow, smoothing, stay on top, background modes incl. custom color | custom color: Pro | P3 | done (the reference's five modes, pseudo transparent by default; custom colour kept in output) |
 | | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | partial (annotate: Space / menu, all tools, follows zoom/rotation; show/hide annotations; thumbnails annotated at their scale) |
 | | Crop, copy/save (unscaled), copy text/HTML/path, view in folder, print | unscaled: Pro | P3 | done (copy, save, quick save, crop, copy file path, view in folder, print) |
 | | Multi-selection, bulk operations, export selected | Pro | P3 | done (Ctrl+click, Ctrl+A, keys/wheel/menu on all, drag together, close with confirmation, export) |

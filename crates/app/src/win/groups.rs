@@ -192,7 +192,7 @@ pub fn switch_to(i: usize) {
     with_groups(|g| g.switch(i));
     save_index();
     let id = with_groups(|g| g.current().id.clone()).unwrap_or_default();
-    let flash = with_app(|a| a.cfg.settings.bool("Paste/flash_after_switch", true)).unwrap_or(true);
+    let flash = with_app(|a| a.cfg.settings.bool("Paste2/flash_after_switch", true)).unwrap_or(true);
     pins::open_all(sp_pin::session::decode(&read_record(&id)), flash);
     refresh_manager();
 }

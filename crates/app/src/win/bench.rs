@@ -187,6 +187,30 @@ pub fn selftest_prefs(args: &[String]) -> i32 {
     }
 }
 
+/// `--selftest-download <url> [max bytes]`: the web-image download path.
+pub fn selftest_download(args: &[String]) -> i32 {
+    let Some(url) = args.first() else { return 2 };
+    let max = args.get(1).and_then(|m| m.parse().ok()).unwrap_or(10 << 20);
+    if args.get(2).is_some_and(|a| a == "image") {
+        match sp_win::http::get_image(url, max) {
+            Ok((b, t)) => println!("image {t}: {} bytes", b.len()),
+            Err(e) => println!("refused: {e}"),
+        }
+        return 0;
+    }
+    match sp_win::http::get(url, max, 10_000) {
+        Ok(b) => {
+            let img = sp_image::codec::decode(&b).map(|i| format!("{}x{}", i.width(), i.height())).unwrap_or_else(|e| format!("not an image: {e}"));
+            println!("downloaded {} bytes: {img}", b.len());
+            0
+        }
+        Err(e) => {
+            println!("download failed: {e}");
+            1
+        }
+    }
+}
+
 /// OCR on rendered text (no window involved): Windows OCR, and the
 /// built-in PP-OCR when its models are found (`--selftest-ocr [models dir]`).
 pub fn selftest_ocr(args: &[String]) -> i32 {
@@ -537,7 +561,7 @@ fn pin_selection_selftest(real: &dyn Fn(HWND) -> Rect) -> Result<String, String>
     for h in pins::test_state().iter().map(|s| s.0) {
         pins::test_input(h, Input::KeyDown(Key::Esc, Mods::SHIFT));
     }
-    crate::win::app::with_app(|a| a.cfg.settings.set_bool("Paste/confirm_close_multiple", false));
+    crate::win::app::with_app(|a| a.cfg.settings.set_bool("Paste/ask_for_confirm_on_bulk_close", false));
     pins::pin_image(Image::filled(120, 80, Order::Bgra, Rgba::rgb(200, 40, 40)), Some(Point::new(100, 100)));
     pins::pin_image(Image::filled(60, 40, Order::Bgra, Rgba::rgb(40, 200, 40)), Some(Point::new(400, 100)));
     let st = pins::test_state();

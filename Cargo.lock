@@ -1035,6 +1035,7 @@ dependencies = [
  "sp-paint",
  "sp-snip",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

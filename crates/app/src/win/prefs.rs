@@ -25,6 +25,8 @@ enum Kind {
     Number,
     Hotkey,
     Color,
+    /// A colour the reference stores as text (`#aarrggbb`).
+    ColorHex,
     /// (stored value, label) pairs.
     Choice(&'static [(&'static str, &'static str)]),
 }
@@ -57,6 +59,10 @@ fn color(key: &str, label: &str, default: &str) -> Field {
     f(key, label, Kind::Color, default)
 }
 
+fn color_hex(key: &str, label: &str, default: &str) -> Field {
+    f(key, label, Kind::ColorHex, default)
+}
+
 const MODIFIERS: &[(&str, &str)] = &[("none", "None"), ("ctrl", "Ctrl"), ("shift", "Shift"), ("alt", "Alt")];
 const OCR_PROVIDERS: &[(&str, &str)] = &[("builtin", "Built-in (PP-OCR, offline)"), ("win", "Windows OCR"), ("tesseract", "Tesseract")];
 const TOOLS: &[(&str, &str)] = &[
@@ -70,12 +76,18 @@ const TOOLS: &[(&str, &str)] = &[
     ("number", "Number"),
     ("magnifier", "Magnifier"),
 ];
+const BACKGROUNDS: &[(&str, &str)] = &[("0", "Transparent"), ("1", "Pseudo transparent"), ("2", "Dark checkerboard"), ("3", "Light checkerboard"), ("4", "Custom color")];
+const THUMB_MOUSE: &[(&str, &str)] = &[("0", "None"), ("1", "Right-click drag")];
+const THUMB_MODS: &[(&str, &str)] = &[("0", "None"), ("1", "Ctrl"), ("2", "Shift"), ("3", "Win"), ("4", "Alt")];
 const UNITS: &[(&str, &str)] = &[("px", "Pixels (px)"), ("dip", "Device-independent pixels (dip)"), ("pt", "Points (pt)")];
 
-/// The tabs and their fields.
-fn pages() -> Vec<(&'static str, Vec<Field>)> {
+/// The tabs and their fields (`scale`: defaults the reference scales).
+fn pages(scale: f32) -> Vec<(&'static str, Vec<Field>)> {
+    let dpi = |n: f32| ((n * scale - 0.01).round() as i64).to_string();
     let mut hotkeys: Vec<Field> = crate::config::HOTKEYS.iter().map(|(name, label, _)| f(&format!("Hotkey/{name}"), label, Kind::Hotkey, "")).collect();
     hotkeys.push(f("Hotkey/click_through", "Toggle mouse click-through", Kind::Hotkey, ""));
+    hotkeys.push(f("Hotkey2/mouse_for_selection_thumbnail", "Selection thumbnail (image windows)", Kind::Choice(THUMB_MOUSE), "1"));
+    hotkeys.push(f("Hotkey2/mod_for_selection_thumbnail", "    with the modifier", Kind::Choice(THUMB_MODS), "0"));
     hotkeys.extend(crate::config::COMMAND_HOTKEYS.iter().map(|(name, label, _)| f(&format!("Hotkey/{name}"), label, Kind::Hotkey, "")));
     let mut commands = vec![check("Hotkey/enable", "Enable global hotkeys", true)];
     for i in 1..=crate::config::CUSTOM_COMMANDS {
@@ -153,24 +165,31 @@ fn pages() -> Vec<(&'static str, Vec<Field>)> {
         (
             "Paste",
             vec![
-                num("Paste/default_opacity", "Default opacity (10–100)", 100),
-                check("Paste/show_shadow", "Window shadow", true),
-                color("Paste/shadow_color", "Shadow color without focus", "#000000"),
-                check("Paste/smooth_scaling", "Smooth scaling", true),
-                check("Paste/flash_on_pasted", "Flash new windows", true),
-                check("Paste/flash_after_switch", "Flash windows after switching groups", true),
-                num("Paste/max_hidden", "Max recoverable closed images", 1),
+                num("Paste2/default_opacity", "Default opacity (10–100)", 100),
+                check("Paste2/show_shadow", "Window shadow", true),
+                color_hex("Paste/shadow_color", "Shadow color without focus", "#7f7f7f"),
+                check("Paste2/smooth_scaling", "Smooth scaling", true),
+                f("Paste2/default_background_mode", "Default background mode", Kind::Choice(BACKGROUNDS), "1"),
+                color_hex("Paste2/custom_background_color", "Custom background color", "#ffffffff"),
+                check("Paste2/flash_on_pasted", "Flash new windows", true),
+                check("Paste2/flash_after_switch", "Flash windows after switching groups", true),
+                num("Paste2/max_hidden", "Max recoverable closed images", 1),
+                f("Paste/thumbnail_width", "Fast thumbnail width (px)", Kind::Number, &dpi(50.0)),
+                f("Paste/thumbnail_height", "Fast thumbnail height (px)", Kind::Number, &dpi(50.0)),
+                check("Paste/reset_on_thumbnail", "Reset on thumbnail", true),
                 num("Paste/magnetic_attach_threshold", "Magnetic attachment (px, 0 = off)", 20),
                 check("Paste/include_active_window_for_multiselection", "Ctrl+click includes the focused window", true),
-                check("Paste/confirm_close_multiple", "Ask before closing several images", true),
-                check("Paste/confirm_destroy_multiple", "Ask before destroying several images", true),
+                check("Paste/ask_for_confirm_on_bulk_close", "Ask before closing several images", true),
+                check("Paste/ask_for_confirm_on_bulk_destroy", "Ask before destroying several images", true),
+                check("Paste/drag_n_drop_no_replace", "Preserve the original window for drag-and-drop", false),
+                num("Misc/auto_download_max_image_size_mb", "Largest web image to download (MB)", 20),
                 check("Paste/hidden_on_file_dialog", "Hide images while a file dialog is shown", false),
-                check("Paste/do_not_paste_file_path", "Never paste file paths", false),
-                check("Paste/ignore_text_format", "Paste HTML as plain text", false),
+                check("Paste2/do_not_paste_file_path", "Never paste file paths", true),
+                check("Paste2/ignore_text_format", "Paste HTML as plain text", false),
                 text("Paste/text_font", "Text font (family, size)", ""),
-                color("Paste/text_color", "Text color", "#000000"),
-                color("Paste/text_backgroud_color", "Text background", "#ffffff"),
-                num("Paste/text_margin", "Text margin", 8),
+                color_hex("Paste/text_color", "Text color", "#000000"),
+                color_hex("Paste/text_backgroud_color", "Text background", "#ffffff"),
+                num("Paste/text_margin", "Text margin", 10),
             ],
         ),
         (
@@ -309,7 +328,7 @@ fn set_control(h: HWND, f: &Field, settings: Option<&sp_settings::Settings>, col
                 let v = current.first().map_or(0, |k| qt_to_hotkey(*k));
                 SendMessageW(h, HKM_SETHOTKEY, WPARAM(v as usize), LPARAM(0));
             }
-            Kind::Color => {
+            Kind::Color | Kind::ColorHex => {
                 let default = parse_hex(&f.default).unwrap_or(Rgba::BLACK);
                 let c = settings.map_or(default, |s| s.color(&f.key, default));
                 colors.retain(|(x, _)| *x != h);
@@ -359,7 +378,7 @@ pub fn open() {
             SendMessageW(h, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
             h
         };
-        let pages = pages();
+        let pages = pages(scale);
         let (col_w, row_h, label_w) = (s(440), s(27), s(250));
         // Tabs with more than 12 fields use two columns.
         let rows_of = |n: usize| if n > 12 { n.div_ceil(2) } else { n };
@@ -391,7 +410,7 @@ pub fn open() {
                         let fx = x + label_w;
                         match kind {
                             Kind::Hotkey => mk(w!("msctls_hotkey32"), "", WINDOW_STYLE(0), fx, y, field_w, s(22), id),
-                            Kind::Color => mk(w!("BUTTON"), "", WINDOW_STYLE(BS_PUSHBUTTON as u32), fx, y, s(110), s(23), id),
+                            Kind::Color | Kind::ColorHex => mk(w!("BUTTON"), "", WINDOW_STYLE(BS_PUSHBUTTON as u32), fx, y, s(110), s(23), id),
                             Kind::Choice(items) => {
                                 let h = mk(w!("COMBOBOX"), "", WINDOW_STYLE(CBS_DROPDOWNLIST | WS_VSCROLL.0), fx, y, field_w, s(200), id);
                                 for (_, l) in items.iter() {
@@ -525,6 +544,11 @@ fn apply() {
                             s.set_color(&f.key, *c);
                         }
                     }
+                    Kind::ColorHex => {
+                        if let Some((_, c)) = colors.iter().find(|(x, _)| *x == h) {
+                            s.set_string(&f.key, &format!("#{:02x}{:02x}{:02x}{:02x}", c.a, c.r, c.g, c.b));
+                        }
+                    }
                     Kind::Choice(items) => {
                         let i = SendMessageW(h, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
                         if let Some((v, _)) = usize::try_from(i).ok().and_then(|i| items.get(i)) {
@@ -609,5 +633,5 @@ pub fn test_show_page(page: usize) {
 }
 
 pub fn page_count() -> usize {
-    pages().len()
+    pages(1.0).len()
 }

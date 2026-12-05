@@ -67,7 +67,7 @@ pub fn is_pin(h: HWND) -> bool {
 }
 
 fn max_closed() -> usize {
-    with_app(|a| a.cfg.settings.int("Paste/max_hidden", 1).clamp(0, 100) as usize).unwrap_or(1)
+    with_app(|a| a.cfg.settings.int("Paste2/max_hidden", 1).clamp(0, 100) as usize).unwrap_or(1)
 }
 
 fn register_class() {
@@ -148,10 +148,9 @@ fn create_window(pin: Pin, flash: bool) -> HWND {
         return hwnd;
     }
     crate::win::app::no_ime(hwnd);
-    unsafe {
-        // Image files dropped on the window replace its image (Shift: a new window).
-        windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
-    }
+    // Files, images and web images dropped on the window replace its image
+    // (Shift: new windows).
+    sp_win::drop::register(hwnd, Box::new(dropped));
     present(hwnd, &pin);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -223,11 +222,11 @@ fn start_flash(hwnd: HWND) {
 
 /// The glow of windows without focus (`Paste/shadow_color`).
 fn shadow_color() -> Rgba {
-    with_app(|a| a.cfg.settings.color("Paste/shadow_color", Rgba::BLACK)).unwrap_or(Rgba::BLACK)
+    with_app(|a| a.cfg.settings.color("Paste/shadow_color", Rgba::rgb(127, 127, 127))).unwrap_or(Rgba::rgb(127, 127, 127))
 }
 
 fn flash_on_paste() -> bool {
-    with_app(|a| a.cfg.settings.bool("Paste/flash_on_pasted", true)).unwrap_or(true)
+    with_app(|a| a.cfg.settings.bool("Paste2/flash_on_pasted", true)).unwrap_or(true)
 }
 
 const FLASH_TIMER: usize = 1;
@@ -286,14 +285,46 @@ fn pin_file(path: &str, at: Option<Point>) -> bool {
 
 type Frames = (Vec<(Image, u32)>, Vec<u8>);
 
-fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>) {
-    let (theme, shadow, smooth, opacity) = with_app(|a| {
-        let s = &a.cfg.settings;
-        (a.cfg.theme(), s.bool("Paste/show_shadow", true), s.bool("Paste/smooth_scaling", true), s.int("Paste/default_opacity", 100).clamp(10, 100))
-    })
-    .unwrap_or((Rgba::rgb(32, 128, 240), true, true, 100));
-    let mut pin = Pin::new(img, source, Point::new(0, 0));
+/// Settings every window follows (new and restored ones): the unfocused
+/// glow colour and the thumbnail options.
+fn apply_pin_settings(pin: &mut Pin) {
     pin.shadow_color = shadow_color();
+    let Some((tw, th, select, modifier, reset)) = with_app(|a| {
+        let s = &a.cfg.settings;
+        let d = (50.0 * pin.scale - 0.01).round() as i64;
+        (s.int("Paste/thumbnail_width", d), s.int("Paste/thumbnail_height", d), s.int("Hotkey2/mouse_for_selection_thumbnail", 1), s.int("Hotkey2/mod_for_selection_thumbnail", 0), s.bool("Paste/reset_on_thumbnail", true))
+    }) else {
+        return;
+    };
+    pin.thumb_size = (tw.clamp(1, 5000) as i32, th.clamp(1, 5000) as i32);
+    // The modifier index of the reference: none, Ctrl, Shift, Win, Alt.
+    let m = sp_snip::Mods { ctrl: modifier == 1, shift: modifier == 2, win: modifier == 3, alt: modifier == 4 };
+    pin.thumb_select = (select == 1).then_some(m);
+    pin.reset_on_thumbnail = reset;
+}
+
+/// What a new window inherits from the one an image was dropped on.
+#[derive(Clone, Copy)]
+struct Inherit {
+    opacity: u8,
+    background: Background,
+    shadow: bool,
+    smooth: bool,
+}
+
+fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>) -> Option<HWND> {
+    pin_inheriting(img, source, at, anim, None)
+}
+
+fn pin_inheriting(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>, inherit: Option<Inherit>) -> Option<HWND> {
+    let (theme, shadow, smooth, opacity, bg) = with_app(|a| {
+        let s = &a.cfg.settings;
+        let bg = Background::from_index(s.int("Paste2/default_background_mode", 1), s.color("Paste2/custom_background_color", Rgba::WHITE));
+        (a.cfg.theme(), s.bool("Paste2/show_shadow", true), s.bool("Paste2/smooth_scaling", true), s.int("Paste2/default_opacity", 100).clamp(10, 100), bg)
+    })
+    .unwrap_or((Rgba::rgb(32, 128, 240), true, true, 100, Background::Pseudo));
+    let mut pin = Pin::new(img, source, Point::new(0, 0));
+    pin.background = bg;
     if let Some((frames, bytes)) = anim {
         pin.set_animation(frames, bytes);
     }
@@ -301,6 +332,12 @@ fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>)
     pin.shadow = shadow;
     pin.smooth = smooth;
     pin.opacity = (opacity * 255 / 100) as u8;
+    if let Some(i) = inherit {
+        pin.opacity = i.opacity;
+        pin.background = i.background;
+        pin.shadow = i.shadow;
+        pin.smooth = i.smooth;
+    }
     let m = pin.margin();
     let (w, h) = pin.view_size();
     pin.pos = match at {
@@ -314,11 +351,13 @@ fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>)
         }
     };
     (pin.screen, pin.scale) = sp_win::screen::work_area_at(Point::new(pin.pos.x + m, pin.pos.y + m));
+    apply_pin_settings(&mut pin);
     if with_pins(|p| p.hidden).unwrap_or(false) {
         set_hidden(false);
     }
-    create_window(pin, flash_on_paste());
+    let hwnd = create_window(pin, flash_on_paste());
     save_session();
+    Some(hwnd)
 }
 
 /// The paste command / hotkey.
@@ -355,7 +394,7 @@ pub fn paste_clipboard() {
             }
         }
         sp_win::clipboard::Content::Files(files) => {
-            let never_paths = with_app(|a| a.cfg.settings.bool("Paste/do_not_paste_file_path", false)).unwrap_or(false);
+            let never_paths = with_app(|a| a.cfg.settings.bool("Paste2/do_not_paste_file_path", true)).unwrap_or(true);
             let mut any = false;
             for f in &files {
                 any |= pin_file(f, None);
@@ -422,7 +461,7 @@ pub fn html_to_text(html: &str) -> String {
 
 /// Pins HTML as rich text (`Paste/ignore_text_format`: as plain text).
 fn pin_html(html: &str, at: Option<Point>) {
-    let plain = with_app(|a| a.cfg.settings.bool("Paste/ignore_text_format", false)).unwrap_or(false);
+    let plain = with_app(|a| a.cfg.settings.bool("Paste2/ignore_text_format", false)).unwrap_or(false);
     if plain {
         pin_text_at(&html_to_text(html), Source::Html(html.to_string()), at);
         return;
@@ -493,54 +532,137 @@ pub fn on_global(g: Global) {
     }
 }
 
-/// Files dropped on an image window: the first image replaces the window's
-/// image, or (Shift held) each image opens a new window there.
-fn dropped(hwnd: HWND, drop: windows::Win32::UI::Shell::HDROP) {
-    use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint};
-    let mut files = Vec::new();
-    let mut at = POINT::default();
-    unsafe {
-        let n = DragQueryFileW(drop, u32::MAX, None);
-        for i in 0..n.min(64) {
-            let len = DragQueryFileW(drop, i, None) as usize;
-            let mut buf = vec![0u16; len + 1];
-            DragQueryFileW(drop, i, Some(&mut buf));
-            files.push(String::from_utf16_lossy(&buf[..len]));
-        }
-        let _ = DragQueryPoint(drop, &mut at);
-        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at);
-        DragFinish(drop);
-    }
-    crate::log!("drop: {} file(s) on an image window", files.len());
-    if keys::down(0x10) {
-        for f in &files {
-            pin_file(f, Some(Point::new(at.x, at.y)));
-        }
+/// A drop on an image window, as the reference handles it: new windows
+/// appear at this window's image (each further one 20 px lower right, and
+/// the first too when the original stays), inheriting its opacity,
+/// background, shadow and smoothing; then this window is closed
+/// (recoverable) unless Shift is held or `Paste/drag_n_drop_no_replace`.
+/// Content, first kind found: local files (images, else their paths as
+/// text), image data, web links (a placeholder showing the address until
+/// the image is downloaded), HTML, text. Ignored while annotating.
+fn dropped(hwnd: HWND, d: sp_win::drop::Dropped) {
+    let Some((annotating, image_at, inherit, scale)) = with_pins(|p| {
+        p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| {
+            let r = w.pin.image_rect();
+            (w.pin.annotating(), Point::new(r.x, r.y), Inherit { opacity: w.pin.opacity, background: w.pin.background, shadow: w.pin.shadow, smooth: w.pin.smooth }, w.pin.scale)
+        })
+    })
+    .flatten() else {
+        return;
+    };
+    if annotating {
         return;
     }
-    for f in &files {
-        let Ok(bytes) = std::fs::read(f) else { continue };
-        let anim = sp_image::codec::decode_animation(&bytes, sp_pin::session::ANIMATION_BUDGET);
-        let still = if anim.is_none() { sp_image::codec::decode(&bytes).ok().map(|i| i.converted(Order::Bgra)) } else { None };
-        if anim.is_none() && still.is_none() {
-            continue;
+    crate::log!("drop: {} file(s), {} url(s), html {}, image {}", d.files.len(), d.urls.len(), d.html.is_some(), d.image.is_some());
+    let keep = d.shift || with_app(|a| a.cfg.settings.bool("Paste/drag_n_drop_no_replace", false)).unwrap_or(false);
+    let step = (20.0 * scale - 0.01).round() as i32;
+    let mut next = if keep { Point::new(image_at.x + step, image_at.y + step) } else { image_at };
+    let mut advance = || {
+        let p = next;
+        next = Point::new(next.x + step, next.y + step);
+        Some(p)
+    };
+    let web = |u: &String| u.starts_with("http://") || u.starts_with("https://");
+    // The first image of dropped HTML is the original of dropped image data.
+    let html_img = d.html.as_deref().and_then(|h| sp_win::drop::img_sources(h).into_iter().find(&web));
+    let mut entries = 0usize;
+    let count = if !d.files.is_empty() { d.files.len() } else if d.image.is_some() { 1 } else { d.urls.iter().filter(|u| web(u)).count().max(1) };
+    if count >= 10 && !confirm(hwnd, &format!("Are you sure you want to pin all the images? (Number: {count})")) {
+        return;
+    }
+    if !d.files.is_empty() {
+        for f in &d.files {
+            let Ok(bytes) = std::fs::read(f) else { continue };
+            let at = advance();
+            if is_image(&bytes) {
+                show_image_bytes(bytes, Source::File(f.clone()), at, Some(inherit));
+            } else {
+                pin_text_at(f, Source::Text(f.clone()), at);
+            }
+            entries += 1;
         }
-        with_pins(|p| {
-            if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
-                w.pin.scene.clear_all();
-                w.pin.anim = None;
-                w.pin.source = Source::File(f.clone());
-                match anim {
-                    Some(a) => w.pin.set_animation(a.frames, bytes),
-                    None => w.pin.image = still.unwrap(),
-                }
+    } else if let Some(img) = d.image.clone().filter(|b| is_image(b)) {
+        let w = show_image_bytes(img, Source::Snip, advance(), Some(inherit));
+        if let (Some(w), Some(url)) = (w, html_img) {
+            replace_by_url(w, url);
+        }
+        entries += 1;
+    } else if d.urls.iter().any(web) {
+        for u in d.urls.iter().filter(|u| web(u)) {
+            if let Some(w) = pin_placeholder(u, advance(), inherit) {
+                replace_by_url(w, u.clone());
+            }
+            entries += 1;
+        }
+    } else if let Some(h) = &d.html {
+        pin_html(h, advance());
+        entries += 1;
+    } else if let Some(u) = d.urls.first() {
+        pin_text_at(u, Source::Text(u.clone()), advance());
+        entries += 1;
+    }
+    if entries > 0 && !keep {
+        close(hwnd, false);
+    }
+}
+
+fn confirm(owner: HWND, text: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW};
+    unsafe { MessageBoxW(owner, &windows::core::HSTRING::from(text), w!("Snipaste"), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
+fn is_image(bytes: &[u8]) -> bool {
+    image_format_known(bytes) && sp_image::codec::decode(bytes).is_ok()
+}
+
+/// Cheap signature check before a full decode.
+fn image_format_known(b: &[u8]) -> bool {
+    b.starts_with(b"\x89PNG") || b.starts_with(&[0xFF, 0xD8]) || b.starts_with(b"GIF8") || b.starts_with(b"BM") || (b.len() > 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP") || b.starts_with(b"II*\0") || b.starts_with(b"MM\0*") || b.starts_with(&[0, 0, 1, 0])
+}
+
+/// A window for encoded image bytes (animations play).
+fn show_image_bytes(bytes: Vec<u8>, source: Source, at: Option<Point>, inherit: Option<Inherit>) -> Option<HWND> {
+    let anim = sp_image::codec::decode_animation(&bytes, sp_pin::session::ANIMATION_BUDGET);
+    let img = sp_image::codec::decode(&bytes).ok()?.converted(Order::Bgra);
+    let frames = anim.map(|a| (a.frames, bytes));
+    pin_inheriting(img, source, at, frames, inherit)
+}
+
+/// The placeholder of a web image: its address rendered as text.
+fn pin_placeholder(url: &str, at: Option<Point>, inherit: Inherit) -> Option<HWND> {
+    let scale = scale_at(at);
+    let img = with_app(|a| crate::textimg::render(url, &a.cfg, scale, &a.shaper))?;
+    pin_inheriting(img, Source::Text(url.to_string()), at, None, Some(inherit))
+}
+
+/// Downloads the image at `url` (up to `Misc/auto_download_max_image_size_mb`,
+/// 20 MB) and puts it in place of `hwnd` — if that window is still shown
+/// and unchanged. Failures are only logged, as in the reference.
+fn replace_by_url(hwnd: HWND, url: String) {
+    let max_mb = with_app(|a| a.cfg.settings.int("Misc/auto_download_max_image_size_mb", 20)).unwrap_or(20).max(0) as usize;
+    let h = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let r = sp_win::http::get_image(&url, max_mb << 20);
+        crate::win::commands::run_on_ui(move || {
+            let hwnd = HWND(h as *mut _);
+            let bytes = match r {
+                Ok((b, _)) if is_image(&b) => b,
+                Ok(_) => return crate::log!("download {url}: not an image"),
+                Err(e) => return crate::log!("download {url}: {e}"),
+            };
+            let target = with_pins(|p| {
+                p.shown.iter().find(|w| w.hwnd == hwnd).filter(|w| !p.hidden && w.pin.unmodified()).map(|w| {
+                    let r = w.pin.image_rect();
+                    (Point::new(r.x, r.y), Inherit { opacity: w.pin.opacity, background: w.pin.background, shadow: w.pin.shadow, smooth: w.pin.smooth })
+                })
+            })
+            .flatten();
+            let Some((at, inherit)) = target else { return crate::log!("download {url}: the window changed meanwhile") };
+            if show_image_bytes(bytes, Source::Text(url.clone()), Some(at), Some(inherit)).is_some() {
+                close(hwnd, true);
             }
         });
-        redraw(hwnd);
-        arm_animation(hwnd);
-        save_session();
-        break;
-    }
+    });
 }
 
 /// Magnetic attachment while a window is dragged: the image's edges snap
@@ -687,7 +809,7 @@ fn snapshot(p: &Pin) -> Pin {
     c.grayscale = p.grayscale;
     c.smooth = p.smooth;
     c.shadow = p.shadow;
-    c.thumbnail = p.thumbnail;
+    c.thumb = p.thumb;
     c.click_through = p.click_through;
     c.topmost = p.topmost;
     c.background = p.background;
@@ -784,9 +906,9 @@ fn handle_selection(hwnd: HWND, input: Input, sel: Vec<HWND>) {
 fn close_many(owner: HWND, hwnds: Vec<HWND>, destroy: bool) {
     if hwnds.len() > 1 {
         let (key, text) = if destroy {
-            ("Paste/confirm_destroy_multiple", w!("All selected images will be destroyed permanently.\nAre you sure you want to proceed?"))
+            ("Paste/ask_for_confirm_on_bulk_destroy", w!("All selected images will be destroyed permanently.\nAre you sure you want to proceed?"))
         } else {
-            ("Paste/confirm_close_multiple", w!("Are you sure you want to close all selected images?\nThis action cannot be undone."))
+            ("Paste/ask_for_confirm_on_bulk_close", w!("Are you sure you want to close all selected images?\nThis action cannot be undone."))
         };
         if with_app(|a| a.cfg.settings.bool(key, true)).unwrap_or(true) {
             use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW};
@@ -902,9 +1024,11 @@ fn drag_selection(hwnd: HWND, to: &windows::Win32::Foundation::RECT) {
     }
 }
 
+/// What copying, saving and exporting a window produce (a custom
+/// background colour included).
 fn content_of(hwnd: HWND) -> Option<Image> {
     let pin = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| snapshot(&w.pin))).flatten()?;
-    with_app(|a| pin.content(&a.shaper))
+    with_app(|a| pin.output(&a.shaper))
 }
 
 fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
@@ -1023,6 +1147,7 @@ fn close(hwnd: HWND, destroy: bool) {
     if crate::win::textbox::owner() == Some(hwnd) {
         crate::win::textbox::discard();
     }
+    sp_win::drop::revoke(hwnd);
     unsafe {
         let _ = KillTimer(hwnd, FLASH_TIMER);
         let _ = KillTimer(hwnd, ANIM_TIMER);
@@ -1110,13 +1235,14 @@ fn menu(hwnd: HWND, at: Point) {
         let bg = CreatePopupMenu().unwrap_or_default();
         for (id, label, on) in [
             (100, w!("Transparent"), background == Background::Transparent),
-            (101, w!("Light checkerboard"), background == Background::LightChecker),
+            (101, w!("Pseudo transparent"), background == Background::Pseudo),
             (102, w!("Dark checkerboard"), background == Background::DarkChecker),
-            (103, w!("Color..."), matches!(background, Background::Color(_))),
+            (103, w!("Light checkerboard"), background == Background::LightChecker),
+            (104, w!("Custom color..."), matches!(background, Background::Color(_))),
         ] {
             let _ = AppendMenuW(bg, MF_STRING | check(on), id, label);
         }
-        let _ = AppendMenuW(m, MF_POPUP, bg.0 as usize, w!("Background"));
+        let _ = AppendMenuW(m, MF_POPUP, bg.0 as usize, w!("Background mode"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, MF_STRING | check(shadow), 60, w!("Shadow"));
         let _ = AppendMenuW(m, MF_STRING | check(smooth), 61, w!("Smoothing"));
@@ -1170,12 +1296,22 @@ fn menu(hwnd: HWND, at: Point) {
                     }
                 }
             }
-            100..=102 => each(hwnd, |p| p.background = [Background::Transparent, Background::LightChecker, Background::DarkChecker][(cmd - 100) as usize]),
-            103 => {
+            100..=103 => each(hwnd, |p| p.background = [Background::Transparent, Background::Pseudo, Background::DarkChecker, Background::LightChecker][(cmd - 100) as usize]),
+            104 => {
+                // Previewed at once; the selection takes the colour, Cancel restores.
+                let previous: Vec<(HWND, Background)> =
+                    targets(hwnd).into_iter().filter_map(|h| with_pins(|p| p.shown.iter().find(|w| w.hwnd == h).map(|w| (h, w.pin.background))).flatten()).collect();
                 let start = if let Background::Color(c) = background { c } else { Rgba::WHITE };
-                if let Some(c) = crate::win::dialogs::pick_color(hwnd, start) {
-                    each(hwnd, |p| p.background = Background::Color(c));
+                each(hwnd, |p| p.background = Background::Color(start));
+                match crate::win::dialogs::pick_color(hwnd, start) {
+                    Some(c) => each(hwnd, |p| p.background = Background::Color(Rgba::rgba(c.r, c.g, c.b, start.a))),
+                    None => {
+                        for (h, b) in previous {
+                            animation(h, |p| p.background = b);
+                        }
+                    }
                 }
+                save_session();
             }
             64 => hide_others(hwnd),
             65 => show_hidden_others(),
@@ -1299,8 +1435,21 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             handle(hwnd, Input::Down(local_pt(lp), Button::Middle, mods(wp)));
             LRESULT(0)
         }
-        WM_RBUTTONUP => {
+        // Right button: a drag selects a thumbnail, a click opens the menu.
+        WM_RBUTTONDOWN => {
+            unsafe {
+                SetCapture(hwnd);
+            }
             handle(hwnd, Input::Down(local_pt(lp), Button::Right, mods(wp)));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            unsafe {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
+            handle(hwnd, Input::Up(local_pt(lp), Button::Right, mods(wp)));
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -1337,10 +1486,6 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
             });
             redraw(hwnd);
-            LRESULT(0)
-        }
-        WM_DROPFILES => {
-            dropped(hwnd, windows::Win32::UI::Shell::HDROP(wp.0 as *mut _));
             LRESULT(0)
         }
         WM_MOVING => {
@@ -1401,6 +1546,7 @@ pub fn take_all() -> Vec<Pin> {
         if crate::win::textbox::owner() == Some(w.hwnd) {
             crate::win::textbox::discard();
         }
+        sp_win::drop::revoke(w.hwnd);
         unsafe {
             let _ = KillTimer(w.hwnd, FLASH_TIMER);
             let _ = KillTimer(w.hwnd, ANIM_TIMER);
@@ -1420,13 +1566,12 @@ pub fn open_all(pins: Vec<Pin>, flash: bool) {
     }
     let theme = with_app(|a| a.cfg.theme());
     for mut p in pins {
-        p.background = Background::Transparent;
         if let Some(t) = theme {
             p.theme = t;
         }
-        p.shadow_color = shadow_color();
         let r = p.image_rect();
         (p.screen, p.scale) = sp_win::screen::work_area_at(Point::new(r.x + r.width / 2, r.y + r.height / 2));
+        apply_pin_settings(&mut p);
         create_window(p, flash);
     }
 }
@@ -1442,6 +1587,7 @@ pub fn remove(hwnd: HWND) -> Option<Pin> {
     if crate::win::textbox::owner() == Some(hwnd) {
         crate::win::textbox::discard();
     }
+    sp_win::drop::revoke(hwnd);
     unsafe {
         let _ = KillTimer(hwnd, FLASH_TIMER);
         let _ = KillTimer(hwnd, ANIM_TIMER);

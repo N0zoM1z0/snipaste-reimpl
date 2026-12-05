@@ -158,5 +158,19 @@ it has none (the reference ignores them):
 | `Snip/fast_capture` | keep a DXGI duplication for faster captures |
 | `Hotkey/<action>` | the actions of `COMMAND_HOTKEYS` (`snip_and_pin`, `snip_full_screen`, `ocr`, `pick_color`, `whiteboard`, `toggle_hotkeys`, …) |
 | `Commands/N_hotkey`, `N_command`, `N_blacklist` | custom commands 1–6: a hotkey runs a command line unless a listed program is in front |
-| `Paste/confirm_close_multiple`, `Paste/confirm_destroy_multiple` | ask before closing / destroying several selected windows |
 | `OCR/provider=builtin`, `OCR/model_dir` | the built-in PP-OCR engine |
+
+## Groups of the paste settings (decoded defaults tables)
+
+The reference keeps the image-window toggles in a `Paste2` group:
+`show_shadow` 1, `smooth_scaling` 1, `pin_over_desktops` 1, `auto_hide_all` 0,
+`appear_where_snipped` 1, `ignore_text_format` 0, `flash_on_pasted` 1,
+`flash_after_switch` 1, `do_not_paste_file_path` 1, `max_hidden` 1,
+`default_opacity` 100, `default_background_mode` (1), `custom_background_color`
+(`#ffffff`). `Paste` keeps, among others, `shadow_color` `#7f7f7f`,
+`thumbnail_width`/`thumbnail_height` dpi(50), `reset_on_thumbnail` 1,
+`drag_n_drop_no_replace` 0, `ask_for_confirm_on_bulk_close`/`_destroy` 1,
+`text_margin` dpi(10), `max_text_line_width` dpi(600). Mouse options are in
+`Hotkey2` (`mouse_for_selection_thumbnail` 1, `mod_for_selection_thumbnail`
+0, `mouse_action_for_thumbnail` 48 = Shift + left double click). Our earlier
+builds wrote some of these under `Paste/`; they are moved on start.

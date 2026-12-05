@@ -21,6 +21,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("--selftest-html") => return crate::win::bench::selftest_html(&args[1..]),
         Some("--selftest-clipboard") => return crate::win::bench::selftest_clipboard(&args[1..]),
         Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(&args[1..]),
+        Some("--selftest-download") => return crate::win::bench::selftest_download(&args[1..]),
         Some("--selftest-prefs") => return crate::win::bench::selftest_prefs(&args[1..]),
         _ => {}
     }
@@ -38,6 +39,8 @@ pub fn main(args: Vec<String>) -> i32 {
     sp_win::screen::enable_dpi_awareness();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // Drag and drop onto image windows.
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
     }
     let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
     crate::log::init(&app_dir, || crate::win::output::expand_now("$yyyy-MM-dd HH:mm:ss.zzz$", ""));

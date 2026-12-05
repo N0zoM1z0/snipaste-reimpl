@@ -23,10 +23,38 @@ use sp_snip::{Button, CursorShape, Input, Key, Mods};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Background {
+    /// Nothing behind transparent pixels (they are click-through).
     Transparent,
-    LightChecker,
+    /// Black at alpha 1/255 behind the image: looks transparent, but the
+    /// whole image can be clicked and dragged (the reference's default).
+    Pseudo,
     DarkChecker,
+    LightChecker,
+    /// A colour (kept in copies and saved files).
     Color(Rgba),
+}
+
+impl Background {
+    /// The reference's value (`Paste2/default_background_mode`).
+    pub fn index(self) -> u8 {
+        match self {
+            Background::Transparent => 0,
+            Background::Pseudo => 1,
+            Background::DarkChecker => 2,
+            Background::LightChecker => 3,
+            Background::Color(_) => 4,
+        }
+    }
+
+    pub fn from_index(i: i64, color: Rgba) -> Background {
+        match i {
+            1 => Background::Pseudo,
+            2 => Background::DarkChecker,
+            3 => Background::LightChecker,
+            4 => Background::Color(color),
+            _ => Background::Transparent,
+        }
+    }
 }
 
 /// Where the content came from (for "Copy plain text", "Copy path", …).
@@ -123,7 +151,22 @@ pub struct Pin {
     pub grayscale: bool,
     pub smooth: bool,
     pub shadow: bool,
-    pub thumbnail: bool,
+    /// Thumbnail mode: the part of the (rotated, flipped) image shown, in
+    /// image pixels; the window shrinks to it, its pixels stay in place.
+    pub thumb: Option<Rect>,
+    /// Size of the last thumbnail (image pixels), reused by the next one.
+    last_thumb: Option<(i32, i32)>,
+    /// Fast thumbnail size in window pixels (`Paste/thumbnail_width/height`).
+    pub thumb_size: (i32, i32),
+    /// Selection thumbnail: right-drag (with this modifier) selects the
+    /// part to keep (`Hotkey2/mouse_for_selection_thumbnail`); None = off.
+    pub thumb_select: Option<Mods>,
+    /// The right-drag in progress (view points: start, current).
+    thumb_drag: Option<(Point, Point)>,
+    /// Middle click leaves thumbnail mode (`Paste/reset_on_thumbnail`).
+    pub reset_on_thumbnail: bool,
+    /// The right press was used (annotation, crop): its release opens no menu.
+    swallow_right_up: bool,
     pub click_through: bool,
     pub topmost: bool,
     pub background: Background,
@@ -173,7 +216,13 @@ impl Pin {
             grayscale: false,
             smooth: true,
             shadow: true,
-            thumbnail: false,
+            thumb: None,
+            last_thumb: None,
+            thumb_size: (50, 50),
+            thumb_select: Some(Mods::NONE),
+            thumb_drag: None,
+            reset_on_thumbnail: true,
+            swallow_right_up: false,
             click_through: false,
             topmost: true,
             background: Background::Transparent,
@@ -293,18 +342,41 @@ impl Pin {
         img
     }
 
-    /// Size of the displayed image (without shadow).
-    pub fn view_size(&self) -> (u32, u32) {
-        let (mut w, mut h) = (self.image.width(), self.image.height());
-        if self.rotation % 2 == 1 {
-            std::mem::swap(&mut w, &mut h);
-        }
-        if self.thumbnail {
-            let t = (120.0 * self.scale) as u32;
-            let k = (t as f32 / w.max(h) as f32).min(1.0);
-            return (((w as f32 * k).round() as u32).max(16), ((h as f32 * k).round() as u32).max(16));
-        }
+    /// Nothing changed since the window appeared (a downloaded image may
+    /// take its place): no annotations, rotation, flips, filters,
+    /// thumbnail or colour background.
+    pub fn unmodified(&self) -> bool {
+        self.scene.is_empty() && self.rotation % 4 == 0 && !self.flip_h && !self.flip_v && !self.grayscale && !self.inverted && self.thumb.is_none() && !matches!(self.background, Background::Color(_))
+    }
+
+    pub fn thumbnail(&self) -> bool {
+        self.thumb.is_some()
+    }
+
+    /// The image's size after rotation (image pixels).
+    fn oriented_size(&self) -> (u32, u32) {
+        let (w, h) = (self.image.width(), self.image.height());
+        if self.rotation % 2 == 1 { (h, w) } else { (w, h) }
+    }
+
+    /// Size of the whole image as shown at the current zoom.
+    fn full_view_size(&self) -> (u32, u32) {
+        let (w, h) = self.oriented_size();
         (((w as f32 * self.zoom).round() as u32).max(1), ((h as f32 * self.zoom).round() as u32).max(1))
+    }
+
+    /// Size of the displayed image (without shadow): the whole image, or
+    /// the thumbnail's part of it.
+    pub fn view_size(&self) -> (u32, u32) {
+        match self.thumb {
+            Some(t) => (((t.width as f32 * self.zoom).round() as u32).max(1), ((t.height as f32 * self.zoom).round() as u32).max(1)),
+            None => self.full_view_size(),
+        }
+    }
+
+    /// Where the shown part starts inside the whole view (thumbnails).
+    fn view_offset(&self) -> (f32, f32) {
+        self.thumb.map_or((0.0, 0.0), |t| (t.x as f32 * self.zoom, t.y as f32 * self.zoom))
     }
 
     /// The image with its shadow margin, in screen coordinates (at `pos`).
@@ -378,18 +450,66 @@ impl Pin {
         }
     }
 
-    /// The scale the image is shown at (the zoom, or the thumbnail's).
+    /// The scale the image is shown at.
     pub fn shown_zoom(&self) -> f32 {
-        let (w, _) = self.view_size();
-        let iw = if self.rotation % 2 == 1 { self.image.height() } else { self.image.width() };
-        (w as f32 / iw.max(1) as f32).max(0.01)
+        self.zoom.max(0.01)
+    }
+
+    /// Enters thumbnail mode showing the view rectangle `r` (relative to
+    /// the shown image's top-left, window pixels); the shown pixels stay
+    /// where they are. Nested selections work inside a thumbnail.
+    pub fn thumbnail_of(&mut self, r: Rect) {
+        let (vw, vh) = self.view_size();
+        let Some(r) = r.intersect(Rect::new(0, 0, vw as i32, vh as i32)) else { return };
+        let (ox, oy) = self.view_offset();
+        let z = self.zoom.max(0.01);
+        let (iw, ih) = self.oriented_size();
+        let x0 = (((r.x as f32 + ox) / z).floor() as i32).clamp(0, iw as i32 - 1);
+        let y0 = (((r.y as f32 + oy) / z).floor() as i32).clamp(0, ih as i32 - 1);
+        let x1 = (((r.right() as f32 + ox) / z).ceil() as i32).clamp(x0 + 1, iw as i32);
+        let y1 = (((r.bottom() as f32 + oy) / z).ceil() as i32).clamp(y0 + 1, ih as i32);
+        let t = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        // Keep the region's pixels in place on screen.
+        let (nx, ny) = ((t.x as f32 * z - ox).round() as i32, (t.y as f32 * z - oy).round() as i32);
+        self.pos = Point::new(self.pos.x + nx, self.pos.y + ny);
+        self.thumb = Some(t);
+        self.last_thumb = Some((t.width, t.height));
+    }
+
+    /// Leaves thumbnail mode; the shown part stays where it is.
+    pub fn leave_thumbnail(&mut self) {
+        let Some(t) = self.thumb.take() else { return };
+        let z = self.zoom;
+        self.pos = Point::new(self.pos.x - (t.x as f32 * z).round() as i32, self.pos.y - (t.y as f32 * z).round() as i32);
+    }
+
+    /// The fast thumbnail (Shift+double click): a part of the size of the
+    /// last thumbnail, or `thumb_size`, centred on `at` (window-local).
+    pub fn toggle_thumbnail(&mut self, at: Point) {
+        if self.thumbnail() {
+            self.leave_thumbnail();
+            return;
+        }
+        let z = self.zoom.max(0.01);
+        let (w, h) = match self.last_thumb {
+            Some((w, h)) => ((w as f32 * z).round() as i32, (h as f32 * z).round() as i32),
+            None => self.thumb_size,
+        };
+        let (vw, vh) = self.view_size();
+        let (w, h) = (w.clamp(1, vw as i32), h.clamp(1, vh as i32));
+        let m = self.margin();
+        let (cx, cy) = (at.x - m, at.y - m);
+        let x = (cx - w / 2).clamp(0, vw as i32 - w);
+        let y = (cy - h / 2).clamp(0, vh as i32 - h);
+        self.thumbnail_of(Rect::new(x, y, w, h));
     }
 
     /// Frame-local view point (relative to `pos`) → image pixel coordinates.
     pub fn view_to_image(&self, p: sp_paint::Pt) -> sp_paint::Pt {
-        let (w, h) = self.view_size();
+        let (w, h) = self.full_view_size();
         let m = self.margin() as f32;
-        let (u, v) = ((p.x - m) / w.max(1) as f32, (p.y - m) / h.max(1) as f32);
+        let (ox, oy) = self.view_offset();
+        let (u, v) = ((p.x - m + ox) / w.max(1) as f32, (p.y - m + oy) / h.max(1) as f32);
         // Undo the rotation (clockwise quarter turns), then the flips.
         let (mut x, mut y) = match self.rotation % 4 {
             1 => (v, 1.0 - u),
@@ -421,9 +541,10 @@ impl Pin {
             3 => (y, 1.0 - x),
             _ => (x, y),
         };
-        let (w, h) = self.view_size();
+        let (w, h) = self.full_view_size();
         let m = self.margin() as f32;
-        sp_paint::Pt::new(m + u * w as f32, m + v * h as f32)
+        let (ox, oy) = self.view_offset();
+        sp_paint::Pt::new(m + u * w as f32 - ox, m + v * h as f32 - oy)
     }
 
     /// The window bitmap (premultiplied BGRA, [`Pin::window_rect`] sized):
@@ -464,6 +585,11 @@ impl Pin {
     /// The image part of the window: shadow, background, content and border.
     fn frame_body(&self, shaper: &dyn TextShaper) -> Image {
         let content = self.shown_content(shaper);
+        // A thumbnail shows its part of the image.
+        let content = match self.thumb {
+            Some(t) => std::borrow::Cow::Owned(content.crop(t)),
+            None => content,
+        };
         let (w, h) = self.view_size();
         let shown = if (w, h) == (content.width(), content.height()) {
             content
@@ -489,10 +615,7 @@ impl Pin {
         match self.background {
             Background::Transparent => out.paste(&shown, m, m),
             bg => {
-                let mut body = match bg {
-                    Background::Color(c) => Image::filled(w, h, Order::Bgra, c),
-                    _ => checker(w, h, bg == Background::DarkChecker),
-                };
+                let mut body = self.background_image(bg, w, h).unwrap_or_else(|| Image::new(w, h, Order::Bgra));
                 sp_image::composite::blend(&mut body, &shown, 0, 0, 255);
                 out.paste(&body, m, m);
             }
@@ -501,7 +624,7 @@ impl Pin {
         // four-colour ring around it; a flash, a ring on the image's
         // outermost pixels (around the thumbnail when small).
         let image = Rect::new(m, m, w as i32, h as i32);
-        if self.thumbnail {
+        if self.thumbnail() {
             let t = self.dpi(2.0).max(1);
             let ring = image.inflate(t);
             match self.flash {
@@ -523,7 +646,47 @@ impl Pin {
         if let Some(c) = &self.crop {
             self.draw_crop(&mut out, image, c.rect);
         }
+        // The selection-thumbnail rubber band.
+        if let Some((a, b)) = self.thumb_drag {
+            let r = Rect::from_points(a, b).intersect(Rect::new(0, 0, w as i32, h as i32));
+            if let Some(r) = r.filter(|r| r.width > 0 && r.height > 0) {
+                let t = self.dpi(2.0).max(1);
+                ring_in(&mut out, Rect::new(r.x + m, r.y + m, r.width, r.height).inflate(t), t, |_, _| self.theme);
+            }
+        }
         out
+    }
+
+    /// The fill behind the image for a background mode (None: nothing).
+    /// Grayscale and inverted windows show it grey / inverted too.
+    fn background_image(&self, bg: Background, w: u32, h: u32) -> Option<Image> {
+        let mut img = match bg {
+            Background::Transparent => return None,
+            Background::Pseudo => return Some(Image::filled(w, h, Order::Bgra, Rgba::rgba(0, 0, 0, 1))),
+            Background::Color(c) => Image::filled(w, h, Order::Bgra, c),
+            Background::DarkChecker => checker(w, h, self.dpi(20.0).max(1) as u32, Rgba::rgb(32, 32, 32), Rgba::rgb(48, 48, 48)),
+            Background::LightChecker => checker(w, h, self.dpi(20.0).max(1) as u32, Rgba::WHITE, Rgba::rgb(222, 222, 222)),
+        };
+        if self.grayscale {
+            sp_image::transform::grayscale(&mut img);
+        } else if self.inverted {
+            sp_image::transform::invert(&mut img);
+        }
+        Some(img)
+    }
+
+    /// What copying and saving produce: the content at 100 %, over the
+    /// window's colour when it has one (other backgrounds stay out).
+    pub fn output(&self, shaper: &dyn TextShaper) -> Image {
+        let content = self.content(shaper);
+        match self.background {
+            Background::Color(_) => {
+                let mut body = self.background_image(self.background, content.width(), content.height()).unwrap_or_else(|| Image::new(content.width(), content.height(), Order::Bgra));
+                sp_image::composite::blend(&mut body, &content, 0, 0, 255);
+                body
+            }
+            _ => content,
+        }
     }
 
     /// Crop mode: the part cut away dimmed, the kept part outlined, grips.
@@ -561,7 +724,7 @@ impl Pin {
     /// Starts crop mode with the whole image selected.
     pub fn begin_crop(&mut self) {
         self.set_annotating(false);
-        self.thumbnail = false;
+        self.leave_thumbnail();
         let (w, h) = self.view_size();
         self.crop = Some(Crop { rect: Rect::new(0, 0, w as i32, h as i32), drag: None });
     }
@@ -826,10 +989,15 @@ impl Pin {
         Some(fx)
     }
 
+    /// A frame-local point → a point of the shown image (window pixels).
+    fn view_point(&self, p: sp_paint::Pt) -> Point {
+        let m = self.margin();
+        Point::new(p.x.floor() as i32 - m, p.y.floor() as i32 - m)
+    }
+
     /// Zooms keeping the window's centre in place (menu, custom zoom).
     pub fn zoom_centered(&mut self, z: f32) {
         let r = self.frame_rect();
-        self.thumbnail = false;
         self.zoom_to(z, Point::new(r.width / 2, r.height / 2));
     }
 
@@ -867,7 +1035,6 @@ impl Pin {
         self.prev_zoom = Some(self.zoom);
         self.zoom_to(1.0, anchor);
         self.opacity = 255;
-        self.thumbnail = false;
     }
 
     fn opacity_step(&mut self, up: bool) {
@@ -878,11 +1045,14 @@ impl Pin {
     /// Handles input in window-local coordinates.
     pub fn handle(&mut self, input: Input) -> Vec<PinEffect> {
         use PinEffect::*;
+        let right_down = matches!(input, Input::Down(_, Button::Right, _));
         if self.crop.is_some() {
+            self.swallow_right_up |= right_down;
             return self.handle_crop(&input);
         }
         if self.annot.is_some() {
             if let Some(mut fx) = self.handle_annotation(&input) {
+                self.swallow_right_up |= right_down;
                 if fx.contains(&Redraw) && !fx.contains(&Moved) {
                     fx.push(Moved);
                 }
@@ -892,11 +1062,37 @@ impl Pin {
         // Window-local → frame-local (they differ while the toolbar is shown).
         let win = self.window_rect();
         let (ox, oy) = ((win.x - self.pos.x) as f32, (win.y - self.pos.y) as f32);
-        if let Input::Down(p, Button::Right, _) = input {
-            // The menu opens at the window-local point.
-            return vec![Menu(ipt(p))];
-        }
         let input = offset_input(input, ox, oy);
+        // Right button: a drag selects a thumbnail (more than 100 px²),
+        // otherwise the menu opens where it was released.
+        match input {
+            Input::Up(_, Button::Right, _) if std::mem::take(&mut self.swallow_right_up) => return Vec::new(),
+            Input::Down(p, Button::Right, m) => {
+                // Not while annotating.
+                if self.annot.is_none() && self.thumb_select == Some(Mods { alt: m.alt, ctrl: m.ctrl, shift: m.shift, win: m.win }) {
+                    let q = self.view_point(p);
+                    self.thumb_drag = Some((q, q));
+                }
+                return Vec::new();
+            }
+            Input::Move(p) if self.thumb_drag.is_some() => {
+                let q = self.view_point(p);
+                if let Some(d) = self.thumb_drag.as_mut() {
+                    d.1 = q;
+                }
+                return vec![Redraw];
+            }
+            Input::Up(p, Button::Right, _) => {
+                let Some((a, b)) = self.thumb_drag.take() else { return vec![Menu(Point::new(p.x as i32 - ox as i32, p.y as i32 - oy as i32))] };
+                let r = Rect::from_points(a, b);
+                if i64::from(r.width) * i64::from(r.height) > 100 {
+                    self.thumbnail_of(r);
+                    return vec![Redraw, Moved];
+                }
+                return vec![Redraw, Menu(Point::new(p.x as i32 - ox as i32, p.y as i32 - oy as i32))];
+            }
+            _ => {}
+        }
         let mut fx = Vec::new();
         let center = {
             let r = self.frame_rect();
@@ -906,11 +1102,18 @@ impl Pin {
             Input::Down(_, Button::Left, m) if m.ctrl => fx.push(ToggleSelect),
             Input::Down(_, Button::Left, _) => fx.push(BeginDrag),
             Input::Down(p, Button::Middle, _) => {
-                self.reset(ipt(p));
+                // On a thumbnail the reset only leaves thumbnail mode.
+                if self.thumbnail() {
+                    if self.reset_on_thumbnail {
+                        self.leave_thumbnail();
+                    }
+                } else {
+                    self.reset(ipt(p));
+                }
                 fx.push(Redraw);
             }
-            Input::DoubleClick(_, Button::Left, m) if m.shift => {
-                self.thumbnail = !self.thumbnail;
+            Input::DoubleClick(p, Button::Left, m) if m.shift => {
+                self.toggle_thumbnail(ipt(p));
                 fx.push(Redraw);
             }
             Input::DoubleClick(_, Button::Left, _) => fx.push(Close),
@@ -925,6 +1128,11 @@ impl Pin {
             Input::KeyDown(k, m) => match (k, m) {
                 (Key::Esc, Mods { shift: true, .. }) => fx.push(Destroy),
                 (Key::Esc, _) | (Key::Char('w'), Mods { ctrl: true, .. }) => fx.push(Close),
+                (Key::Char('1' | '2' | '3' | '4'), Mods { ctrl: false, .. }) if self.thumbnail() => {
+                    // Rotating or flipping shows the whole image again.
+                    self.leave_thumbnail();
+                    return self.handle(Input::KeyDown(k, m));
+                }
                 (Key::Char('1'), Mods { ctrl: false, .. }) => {
                     self.rotation = (self.rotation + 3) % 4;
                     fx.push(Redraw);
@@ -1013,12 +1221,15 @@ fn ipt(p: sp_paint::Pt) -> Point {
     Point::new(p.x as i32, p.y as i32)
 }
 
-fn checker(w: u32, h: u32, dark: bool) -> Image {
-    let (a, b) = if dark { (Rgba::rgb(40, 40, 40), Rgba::rgb(64, 64, 64)) } else { (Rgba::rgb(255, 255, 255), Rgba::rgb(204, 204, 204)) };
-    let mut img = Image::new(w, h, Order::Bgra);
+/// The reference's checkerboard: squares of side `s` in `square` at the
+/// top-left and bottom-right of each 2s tile, `base` elsewhere.
+fn checker(w: u32, h: u32, s: u32, base: Rgba, square: Rgba) -> Image {
+    let mut img = Image::filled(w, h, Order::Bgra, base);
     for y in 0..h {
         for x in 0..w {
-            img.set_pixel(x, y, if (x / 8 + y / 8) % 2 == 0 { a } else { b });
+            if (x / s + y / s) % 2 == 0 {
+                img.set_pixel(x, y, square);
+            }
         }
     }
     img
@@ -1153,7 +1364,7 @@ mod tests {
         p.handle(Input::Wheel(Pt::new(1.0, 1.0), -1.0, Mods::CTRL));
         assert_eq!(p.opacity, 229);
         p.handle(Input::DoubleClick(Pt::new(1.0, 1.0), Button::Left, Mods::SHIFT));
-        assert!(p.thumbnail);
+        assert!(p.thumbnail());
     }
 
     #[test]
@@ -1226,18 +1437,99 @@ mod tests {
         assert_eq!(magnetic_offset(Rect::new(390, 800, 100, 50), work, &[other], 20), (0, 0));
     }
 
+    fn big() -> Pin {
+        let mut img = Image::new(400, 200, Order::Bgra);
+        for y in 0..200 {
+            for x in 0..400 {
+                img.set_pixel(x, y, Rgba::rgb((x / 2) as u8, y as u8, 7));
+            }
+        }
+        Pin::new(img, Source::Snip, Point::new(100, 100))
+    }
+
+    #[test]
+    fn fast_thumbnail_is_a_part_around_the_cursor() {
+        let mut p = big();
+        let m = p.margin();
+        let before = p.image_rect();
+        // Shift+double click at image point (200, 100): a 50×50 part around it.
+        p.handle(Input::DoubleClick(Pt::new((m + 200) as f32 + 0.5, (m + 100) as f32 + 0.5), Button::Left, Mods::SHIFT));
+        assert_eq!(p.thumb, Some(Rect::new(175, 75, 50, 50)));
+        assert_eq!(p.view_size(), (50, 50));
+        let r = p.image_rect();
+        assert_eq!((r.x, r.y), (before.x + 175, before.y + 75), "the part stays where it was");
+        // Its pixels are the image's.
+        let f = p.frame(&BoxShaper);
+        assert_eq!(f.pixel(m as u32 + 10, m as u32 + 10), p.image.pixel(185, 85));
+        // Middle click leaves thumbnail mode; the image is back in place.
+        p.handle(Input::Down(Pt::new((m + 5) as f32, (m + 5) as f32), Button::Middle, Mods::NONE));
+        assert!(!p.thumbnail());
+        assert_eq!(p.image_rect(), before);
+        // The next fast thumbnail reuses the last size.
+        p.handle(Input::DoubleClick(Pt::new((m + 20) as f32, (m + 20) as f32), Button::Left, Mods::SHIFT));
+        assert_eq!(p.thumb, Some(Rect::new(0, 0, 50, 50)));
+    }
+
+    #[test]
+    fn selection_thumbnail_by_right_drag_and_menu_on_click() {
+        let mut p = big();
+        let m = p.margin() as f32;
+        let before = p.image_rect();
+        p.handle(Input::Down(Pt::new(m + 40.5, m + 30.5), Button::Right, Mods::NONE));
+        p.handle(Input::Move(Pt::new(m + 140.5, m + 90.5)));
+        let fx = p.handle(Input::Up(Pt::new(m + 140.5, m + 90.5), Button::Right, Mods::NONE));
+        assert!(!fx.iter().any(|e| matches!(e, PinEffect::Menu(_))));
+        assert_eq!(p.thumb, Some(Rect::new(40, 30, 100, 60)));
+        assert_eq!((p.image_rect().x, p.image_rect().y), (before.x + 40, before.y + 30));
+        // Nested: a part of the thumbnail.
+        p.handle(Input::Down(Pt::new(m + 10.5, m + 10.5), Button::Right, Mods::NONE));
+        p.handle(Input::Move(Pt::new(m + 30.5, m + 40.5)));
+        p.handle(Input::Up(Pt::new(m + 30.5, m + 40.5), Button::Right, Mods::NONE));
+        assert_eq!(p.thumb, Some(Rect::new(50, 40, 20, 30)));
+        // A click (no drag) opens the menu.
+        let fx = p.handle(Input::Down(Pt::new(m + 5.0, m + 5.0), Button::Right, Mods::NONE));
+        assert!(fx.is_empty());
+        let fx = p.handle(Input::Up(Pt::new(m + 5.0, m + 5.0), Button::Right, Mods::NONE));
+        assert!(fx.iter().any(|e| matches!(e, PinEffect::Menu(_))));
+        // Disabled: right-drag only opens the menu.
+        let mut q = big();
+        q.thumb_select = None;
+        q.handle(Input::Down(Pt::new(m + 40.5, m + 30.5), Button::Right, Mods::NONE));
+        q.handle(Input::Move(Pt::new(m + 140.5, m + 90.5)));
+        let fx = q.handle(Input::Up(Pt::new(m + 140.5, m + 90.5), Button::Right, Mods::NONE));
+        assert!(!q.thumbnail() && fx.iter().any(|e| matches!(e, PinEffect::Menu(_))));
+    }
+
     #[test]
     fn thumbnails_can_be_annotated() {
-        let mut p = Pin::new(Image::filled(400, 200, Order::Bgra, Rgba::WHITE), Source::Snip, Point::new(0, 0));
-        p.thumbnail = true;
-        assert_eq!(p.view_size(), (120, 60));
+        let mut p = big();
+        p.thumbnail_of(Rect::new(100, 50, 100, 60));
         p.set_annotating(true);
-        assert!(p.thumbnail && p.annotating());
-        assert!((p.shown_zoom() - 0.3).abs() < 1e-3);
-        // A view point maps to image pixels at the thumbnail's scale.
+        assert!(p.thumbnail() && p.annotating());
+        // A point of the thumbnail maps to its image pixel.
         let m = p.margin() as f32;
-        let q = p.view_to_image(Pt::new(m + 60.0, m + 30.0));
-        assert!((q.x - 200.0).abs() < 1.0 && (q.y - 100.0).abs() < 1.0, "{q:?}");
+        let q = p.view_to_image(Pt::new(m + 10.0, m + 20.0));
+        assert!((q.x - 110.0).abs() < 0.01 && (q.y - 70.0).abs() < 0.01, "{q:?}");
+        let v = p.image_to_view(Pt::new(110.0, 70.0));
+        assert!((v.x - (m + 10.0)).abs() < 0.01 && (v.y - (m + 20.0)).abs() < 0.01, "{v:?}");
+    }
+
+    #[test]
+    fn background_modes() {
+        let mut p = Pin::new(Image::new(30, 20, Order::Bgra), Source::Snip, Point::new(0, 0));
+        p.shadow = false;
+        let m = p.margin() as u32;
+        p.background = Background::Pseudo;
+        assert_eq!(p.frame(&BoxShaper).pixel_raw(m + 3, m + 3), [0, 0, 0, 1], "clickable, looks transparent");
+        assert_eq!(p.output(&BoxShaper).pixel_raw(3, 3)[3], 0, "not in copies");
+        p.background = Background::DarkChecker;
+        let f = p.frame(&BoxShaper);
+        assert_eq!(f.pixel(m, m), Rgba::rgb(48, 48, 48));
+        assert_eq!(f.pixel(m + 25, m), Rgba::rgb(32, 32, 32));
+        p.background = Background::Color(Rgba::rgb(9, 99, 199));
+        assert_eq!(p.output(&BoxShaper).pixel(3, 3), Rgba::rgb(9, 99, 199), "a colour is kept in copies");
+        assert_eq!(Background::from_index(3, Rgba::WHITE), Background::LightChecker);
+        assert_eq!(Background::from_index(4, Rgba::BLACK).index(), 4);
     }
 
     #[test]
@@ -1295,7 +1587,7 @@ mod tests {
         // Thumbnail: four colours around it.
         let mut t = pin();
         t.shadow = false;
-        t.thumbnail = true;
+        t.thumb = Some(Rect::new(0, 0, 40, 20));
         let tf = t.frame(&BoxShaper);
         let tm = t.margin() as u32;
         let (tw, th) = t.view_size();

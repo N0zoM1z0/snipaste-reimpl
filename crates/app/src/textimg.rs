@@ -22,7 +22,7 @@ pub fn look(cfg: &Config, scale: f32) -> TextLook {
     let s = &cfg.settings;
     let fg = s.color("Paste/text_color", Rgba::BLACK);
     let bg = s.color("Paste/text_backgroud_color", Rgba::WHITE);
-    let margin = (s.int("Paste/text_margin", 8).clamp(0, 200) as f32 * scale).round() as u32;
+    let margin = (s.int("Paste/text_margin", 10).clamp(0, 200) as f32 * scale).round() as u32;
     let family = s.string("Paste/text_font", "");
     // QFont::toString(): "Family,pointSize,…"; take family and size.
     let mut parts = family.split(',');
