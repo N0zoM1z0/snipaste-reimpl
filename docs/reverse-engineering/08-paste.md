@@ -77,3 +77,22 @@ them at once. Closing or destroying several windows asks for confirmation.
 
 Windows can be assigned to a specific virtual desktop or pinned to all
 desktops ("Pin on all virtual desktops" default).
+
+## Window frame (from `Paster::drawForeground`, 0x1402B13D0)
+
+- No border line. The frame is a glow of width `dpiScaled(12)` on all
+  sides (`dpiScaled(n) = round(n·s − 0.01)`, s = display scale): a cached
+  nine-patch made from an opaque rectangle in a (3W+1)² square, blurred with
+  Qt's exponential blur (radius W), its inside cleared, tinted with the
+  colour's RGB (the tile keeps its alpha: ~93/255 next to the image at
+  100 %, ~106 at 175 %, gone within about half of W).
+- Colour: the theme colour while the window has focus, `Paste/shadow_color`
+  (black) otherwise and for click-through windows — the edge "changes
+  colour" with focus.
+- Theme colour: `Interface/theme_color`, default `#2080F0` (`.data`
+  0x140618920); `Interface/auto_theme_color` takes the Windows accent colour.
+- Flash on paste: a `dpiScaled(1)` ring on the image's outermost pixels in
+  `#FF0000`, `#FFC90E`, `#55D555`, 250 ms each, once.
+- Thumbnail: a `dpiScaled(2)` ring around it in four quadrants — `#4D90FE`
+  (top left), `#FFC700` (top right), `#80C342` (bottom right), `#E94242`
+  (bottom left) — with the window's opacity; a colour card uses its colour.

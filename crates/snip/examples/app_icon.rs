@@ -2,7 +2,7 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let theme = sp_core::Rgba::rgb(30, 144, 255);
+    let theme = sp_core::Rgba::rgb(32, 128, 240);
     let out = args.first().expect("usage: app_icon <out.ico> [preview.png]");
     std::fs::write(out, sp_snip::art::ico(&[16, 20, 24, 32, 40, 48, 64, 128, 256], theme)).expect("write");
     if let Some(preview) = args.get(1) {

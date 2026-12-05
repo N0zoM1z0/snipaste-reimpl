@@ -37,10 +37,19 @@ pub fn render(text: &str, cfg: &Config, scale: f32, shaper: &dyn TextShaper) -> 
     render_with(text, &l.font, l.fg, l.bg, l.margin, shaper)
 }
 
+/// The scale for HTML's CSS units: the display scale rounded down to a
+/// half step, as the reference renders (at 175 % code pasted from an editor
+/// comes out at 1.5×, about 85 % of the editor's size; 100 % stays 1×).
+pub fn html_scale(scale: f32) -> f32 {
+    ((scale * 2.0).floor() / 2.0).max(1.0)
+}
+
 /// HTML as rich text, wrapped at `max_width` device pixels.
 pub fn render_html(html: &str, cfg: &Config, scale: f32, max_width: f32, shaper: &dyn TextShaper) -> Image {
+    let css = html_scale(scale);
     let l = look(cfg, scale);
-    let opts = sp_text::Options { family: l.font.family, size: l.font.size, color: l.fg, background: l.bg, margin: l.margin, max_width, max_side: 8192, scale };
+    let size = l.font.size * css / scale.max(0.1);
+    let opts = sp_text::Options { family: l.font.family, size, color: l.fg, background: l.bg, margin: l.margin, max_width, max_side: 8192, scale: css };
     sp_text::render_html(html, &opts, shaper)
 }
 
@@ -68,6 +77,11 @@ pub fn render_with(text: &str, font: &FontSpec, fg: Rgba, bg: Rgba, margin: u32,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_scale_rounds_down_to_half_steps() {
+        assert_eq!([1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 0.8].map(html_scale), [1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 1.0]);
+    }
 
     #[test]
     fn text_image_has_margins_and_colors() {

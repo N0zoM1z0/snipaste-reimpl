@@ -194,14 +194,26 @@ fn animation(hwnd: HWND, f: impl FnOnce(&mut Pin)) {
     arm_animation(hwnd);
 }
 
+/// The reference's flash: a ring in red, yellow, then green, 250 ms each.
+const FLASH_COLORS: [Rgba; 3] = [Rgba::rgb(255, 0, 0), Rgba::rgb(255, 201, 14), Rgba::rgb(85, 213, 85)];
+
 fn start_flash(hwnd: HWND) {
     with_pins(|p| {
         p.flashing.retain(|(h, _)| *h != hwnd);
-        p.flashing.push((hwnd, 6));
+        p.flashing.push((hwnd, FLASH_COLORS.len() as u32));
+        if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+            w.pin.flash = Some(FLASH_COLORS[0]);
+        }
     });
+    redraw(hwnd);
     unsafe {
-        SetTimer(hwnd, FLASH_TIMER, 140, None);
+        SetTimer(hwnd, FLASH_TIMER, 250, None);
     }
+}
+
+/// The glow of windows without focus (`Paste/shadow_color`).
+fn shadow_color() -> Rgba {
+    with_app(|a| a.cfg.settings.color("Paste/shadow_color", Rgba::BLACK)).unwrap_or(Rgba::BLACK)
 }
 
 fn flash_on_paste() -> bool {
@@ -220,7 +232,7 @@ fn flash_tick(hwnd: HWND) {
             p.flashing.remove(i);
         }
         if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
-            w.pin.flash = left % 2 == 1;
+            w.pin.flash = (left > 0).then(|| FLASH_COLORS[FLASH_COLORS.len() - left as usize]);
         }
         Some(left)
     })
@@ -269,8 +281,9 @@ fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>)
         let s = &a.cfg.settings;
         (a.cfg.theme(), s.bool("Paste/show_shadow", true), s.bool("Paste/smooth_scaling", true), s.int("Paste/default_opacity", 100).clamp(10, 100))
     })
-    .unwrap_or((Rgba::rgb(30, 144, 255), true, true, 100));
+    .unwrap_or((Rgba::rgb(32, 128, 240), true, true, 100));
     let mut pin = Pin::new(img, source, Point::new(0, 0));
+    pin.shadow_color = shadow_color();
     if let Some((frames, bytes)) = anim {
         pin.set_animation(frames, bytes);
     }
@@ -558,6 +571,7 @@ fn snapshot(p: &Pin) -> Pin {
     c.theme = p.theme;
     c.active = p.active;
     c.flash = p.flash;
+    c.shadow_color = p.shadow_color;
     c.anim = p.anim.clone();
     c
 }
@@ -670,7 +684,7 @@ fn close(hwnd: HWND, destroy: bool) {
         let _ = DestroyWindow(hwnd);
     }
     if let (Some(mut pin), false) = (pin, destroy) {
-        pin.flash = false;
+        pin.flash = None;
         pin.set_annotating(false);
         with_pins(|p| {
             p.closed.push(pin);
@@ -973,6 +987,7 @@ pub fn open_all(pins: Vec<Pin>, flash: bool) {
         if let Some(t) = theme {
             p.theme = t;
         }
+        p.shadow_color = shadow_color();
         let r = p.image_rect();
         (p.screen, p.scale) = sp_win::screen::work_area_at(Point::new(r.x + r.width / 2, r.y + r.height / 2));
         create_window(p, flash);

@@ -45,7 +45,7 @@ pub fn default_style(t: Tool) -> ToolStyle {
         Tool::Text => ToolStyle::new([16.0, 22.0, 30.0], red, false),
         Tool::Eraser => ToolStyle::new([12.0, 24.0, 40.0], Rgba::BLACK, false),
         Tool::Number => ToolStyle::new([10.0, 14.0, 20.0], red, false),
-        Tool::Magnify => ToolStyle::new([2.0, 3.0, 4.0], Rgba::rgb(30, 144, 255), false),
+        Tool::Magnify => ToolStyle::new([2.0, 3.0, 4.0], Rgba::rgb(32, 128, 240), false),
     }
 }
 
@@ -79,7 +79,7 @@ pub struct Annotator {
 
 impl Default for Annotator {
     fn default() -> Self {
-        Self::new(DEFAULT_PALETTE.to_vec(), Rgba::rgb(30, 144, 255))
+        Self::new(DEFAULT_PALETTE.to_vec(), Rgba::rgb(32, 128, 240))
     }
 }
 

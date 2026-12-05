@@ -87,7 +87,7 @@ impl Config {
         let s = &self.settings;
         let mut c = SnipConfig::default();
         c.mask = s.color("Snip/mask_color", c.mask);
-        c.theme = s.color("Interface/theme_color", c.theme);
+        c.theme = self.theme();
         c.border_width = s.float("Snip/border_width", f64::from(c.border_width)) as f32;
         c.detect_windows = s.bool("Snip/detect_windows", true);
         c.detect_elements = s.bool("Snip/detect_ui_elements", true);
@@ -104,7 +104,14 @@ impl Config {
         c
     }
 
+    /// The theme colour: `Interface/theme_color` (#2080F0), or the Windows
+    /// accent colour with `Interface/auto_theme_color`.
     pub fn theme(&self) -> Rgba {
+        if self.settings.bool("Interface/auto_theme_color", false) {
+            if let Some(c) = accent_color() {
+                return c;
+            }
+        }
         self.settings.color("Interface/theme_color", SnipConfig::default().theme)
     }
 }
@@ -135,4 +142,21 @@ pub fn expand_env(s: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The Windows accent colour (DWM's `AccentColor`, stored as 0xAABBGGRR).
+#[cfg(windows)]
+fn accent_color() -> Option<Rgba> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut v = 0u32;
+    let mut size = 4u32;
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, windows::core::w!(r"Software\Microsoft\Windows\DWM"), windows::core::w!("AccentColor"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut size)).ok().ok()?;
+    }
+    Some(Rgba::rgb((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8))
+}
+
+#[cfg(not(windows))]
+fn accent_color() -> Option<Rgba> {
+    None
 }

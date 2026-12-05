@@ -68,7 +68,8 @@ impl Default for SnipConfig {
     fn default() -> Self {
         Self {
             mask: Rgba::rgba(0, 0, 0, 110),
-            theme: Rgba::rgb(30, 144, 255),
+            // The reference's default theme colour (#2080F0).
+            theme: Rgba::rgb(32, 128, 240),
             border_width: 2.0,
             detect_windows: true,
             detect_elements: true,

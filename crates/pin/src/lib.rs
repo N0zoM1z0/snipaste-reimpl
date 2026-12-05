@@ -8,6 +8,7 @@
 //! same window; input is mapped back through zoom, flips and rotation, and
 //! annotations are drawn in image pixels (they follow later zooming).
 
+pub mod glow;
 pub mod groups;
 pub mod session;
 
@@ -105,8 +106,10 @@ pub struct Pin {
     pub scale: f32,
     pub theme: Rgba,
     pub active: bool,
-    /// Border highlighted (new windows flash a few times).
-    pub flash: bool,
+    /// Flash ring color (new windows flash red, yellow, green).
+    pub flash: Option<Rgba>,
+    /// Glow color while not active (`Paste/shadow_color`).
+    pub shadow_color: Rgba,
     /// Annotation mode: the editor, its toolbar under the image.
     pub annot: Option<Annotator>,
     /// Work area of the window's monitor (where the toolbar fits).
@@ -144,9 +147,10 @@ impl Pin {
             topmost: true,
             background: Background::Transparent,
             scale: 1.0,
-            theme: Rgba::rgb(30, 144, 255),
+            theme: Rgba::rgb(32, 128, 240),
             active: false,
-            flash: false,
+            flash: None,
+            shadow_color: Rgba::BLACK,
             annot: None,
             screen: Rect::new(-100_000, -100_000, 200_000, 200_000),
             palette: toolbar::DEFAULT_PALETTE.to_vec(),
@@ -195,7 +199,12 @@ impl Pin {
     /// Margin around the image in window pixels: the shadow, or at least
     /// room for the border, which is drawn outside the image.
     pub fn margin(&self) -> i32 {
-        if self.shadow { (12.0 * self.scale).round() as i32 } else { (2.0 * self.scale).ceil() as i32 }
+        if self.shadow { self.dpi(12.0) } else { self.dpi(2.0) }
+    }
+
+    /// The reference's DPI scaling of a length (`round(n·s − 0.01)`).
+    pub fn dpi(&self, n: f32) -> i32 {
+        (n * self.scale - 0.01).round() as i32
     }
 
     /// The content at 100 %: image + annotations, transformed and filtered.
@@ -220,7 +229,7 @@ impl Pin {
         match cache.as_ref() {
             Some((k, img)) if *k == key => img.clone(),
             _ => {
-                let img = sp_image::effects::box_shadow(w, h, m as u32, c, Order::Bgra);
+                let img = glow::glow(w, h, m as u32, c);
                 *cache = Some((key, img.clone()));
                 img
             }
@@ -427,8 +436,9 @@ impl Pin {
         };
         let m = self.margin();
         let mut out = if self.shadow {
-            let c = if self.active { Rgba::rgba(self.theme.r, self.theme.g, self.theme.b, 130) } else { Rgba::rgba(0, 0, 0, 90) };
-            self.shadow(w, h, m, c)
+            // The glow takes the theme color while the window has focus.
+            let c = if (self.active || self.annot.is_some()) && !self.click_through { self.theme } else { self.shadow_color };
+            self.shadow(w, h, m, Rgba::rgb(c.r, c.g, c.b))
         } else {
             Image::new(w + 2 * m as u32, h + 2 * m as u32, Order::Bgra)
         };
@@ -444,17 +454,28 @@ impl Pin {
                 out.paste(&body, m, m);
             }
         }
-        // The border sits just outside the image (it never hides pixels):
-        // theme color when active or flashing, a soft gray otherwise.
-        let (edge, width) = if self.flash {
-            (self.theme, (2.0 * self.scale).round().max(2.0) as i32)
-        } else if self.active || self.annot.is_some() {
-            (self.theme, 1)
-        } else {
-            (Rgba::rgba(150, 150, 150, 170), 1)
-        };
-        for k in 1..=width {
-            frame_rect(&mut out, Rect::new(m - k, m - k, w as i32 + 2 * k, h as i32 + 2 * k), edge);
+        // No border line: the glow is the frame. A thumbnail gets the
+        // four-colour ring around it; a flash, a ring on the image's
+        // outermost pixels (around the thumbnail when small).
+        let image = Rect::new(m, m, w as i32, h as i32);
+        if self.thumbnail {
+            let t = self.dpi(2.0).max(1);
+            let ring = image.inflate(t);
+            match self.flash {
+                Some(c) => ring_in(&mut out, ring, t, |_, _| c),
+                None => {
+                    let (cx, cy) = (ring.x + ring.width / 2, ring.y + ring.height / 2);
+                    let a = self.opacity;
+                    ring_in(&mut out, ring, t, |x, y| match (x < cx, y < cy) {
+                        (true, true) => Rgba::rgba(77, 144, 254, a),
+                        (false, true) => Rgba::rgba(255, 199, 0, a),
+                        (false, false) => Rgba::rgba(128, 195, 66, a),
+                        (true, false) => Rgba::rgba(233, 66, 66, a),
+                    });
+                }
+            }
+        } else if let Some(c) = self.flash {
+            ring_in(&mut out, image, self.dpi(1.0).max(1), |_, _| c);
         }
         out
     }
@@ -768,6 +789,27 @@ fn checker(w: u32, h: u32, dark: bool) -> Image {
     img
 }
 
+/// A ring `t` pixels wide on the inside of `r`, colored per pixel.
+fn ring_in(img: &mut Image, r: Rect, t: i32, color: impl Fn(i32, i32) -> Rgba) {
+    let inner = r.inflate(-t);
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            if inner.contains(Point::new(x, y)) || !img.bounds().contains(Point::new(x, y)) {
+                continue;
+            }
+            let c = color(x, y);
+            let px = sp_image::buffer::premultiply(c, Order::Bgra);
+            let i = (y as usize * img.width() as usize + x as usize) * 4;
+            let d = &mut img.data_mut()[i..i + 4];
+            let a = u32::from(px[3]);
+            for k in 0..4 {
+                d[k] = (u32::from(px[k]) + u32::from(d[k]) * (255 - a) / 255) as u8;
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
 fn frame_rect(img: &mut Image, r: Rect, c: Rgba) {
     let px = sp_image::buffer::premultiply(c, Order::Bgra);
     let mut put = |x: i32, y: i32| {
@@ -844,27 +886,38 @@ mod tests {
     }
 
     #[test]
-    fn frame_has_shadow_margin_and_content() {
-        let p = pin();
+    fn frame_glow_flash_and_thumbnail_ring() {
+        let mut p = pin();
         let f = p.frame(&BoxShaper);
         let m = p.margin() as u32;
+        assert_eq!(m, 12);
         assert_eq!((f.width(), f.height()), (40 + 2 * m, 20 + 2 * m));
         assert_eq!(f.pixel(m + 10, m + 10), p.image.pixel(10, 10));
-        assert!(f.pixel_raw(2, 2)[3] < 40, "shadow fades out");
-        // The border is just outside the image; image pixels stay intact.
-        assert_eq!(f.pixel(m, m), p.image.pixel(0, 0));
-        assert!(f.pixel_raw(m - 1, m + 10)[3] > f.pixel_raw(m - 3, m + 10)[3], "border above the shadow");
-        let mut plain = pin();
-        plain.shadow = false;
-        let pf = plain.frame(&BoxShaper);
-        let pm = plain.margin() as u32;
-        let b = pf.pixel(pm - 1, pm + 10);
-        assert!(b.a == 170 && b.r.abs_diff(150) <= 1, "{b:?}");
-        assert_eq!(pf.pixel(pm, pm), plain.image.pixel(0, 0));
-        let mut flash = pin();
-        flash.flash = true;
-        let ff = flash.frame(&BoxShaper);
-        assert_eq!(ff.pixel(m - 1, m + 10).r, flash.theme.r);
+        assert_eq!(f.pixel(m, m), p.image.pixel(0, 0), "no line over the image");
+        // Inactive: a black glow, ~93/255 next to the image, gone at the margin's edge.
+        let near = f.pixel_raw(m - 1, m + 10);
+        assert_eq!(near, [0, 0, 0, 93]);
+        assert_eq!(f.pixel_raw(1, m + 10)[3], 0);
+        // Active: the same glow in the theme colour.
+        p.active = true;
+        let fa = p.frame(&BoxShaper);
+        let c = fa.pixel_raw(m - 1, m + 10);
+        assert_eq!(c[3], 93);
+        assert!(c[0] > c[2] && c[0] > 60, "theme blue: {c:?}");
+        // A flash is a ring on the image's outermost pixels.
+        p.flash = Some(Rgba::rgb(255, 0, 0));
+        let ff = p.frame(&BoxShaper);
+        assert_eq!(ff.pixel(m, m + 10), Rgba::rgb(255, 0, 0));
+        assert_eq!(ff.pixel(m + 1, m + 10), p.image.pixel(1, 10));
+        // Thumbnail: four colours around it.
+        let mut t = pin();
+        t.shadow = false;
+        t.thumbnail = true;
+        let tf = t.frame(&BoxShaper);
+        let tm = t.margin() as u32;
+        let (tw, th) = t.view_size();
+        assert_eq!(tf.pixel(tm - 1, tm - 1), Rgba::rgb(77, 144, 254), "top left");
+        assert_eq!(tf.pixel(tm + tw, tm + th), Rgba::rgb(128, 195, 66), "bottom right");
     }
 
     /// Window-local point of a screen point.
