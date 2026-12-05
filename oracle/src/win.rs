@@ -45,18 +45,26 @@ fn skip(rel: &str) -> bool {
         || l == "msvcr120.dll"
 }
 
-const CONFIG: &str = "\
-[General]
-first_run=false
-language=en
-auto_backup=false
+/// The copy's settings: no first-run UI, no update checks, global hotkeys
+/// off, and every default output folder inside the work directory (the
+/// reference's default Quick Save folder is the user's Desktop).
+fn config_text(work: &Path) -> String {
+    let w = work.display().to_string().replace('\\', "/");
+    format!(
+        "[General]\nfirst_run=false\nlanguage=en\nauto_backup=false\nlast_save_folder={w}/out\n\n\
+         [Update]\ncheck_on_start=false\n\n\
+         [Hotkey]\nenable=false\n\n\
+         [Output]\nquick_save_path={w}/out/quick/Snipaste_$yyyy-MM-dd_HH-mm-ss$.png\n\
+         auto_save_path={w}/out/auto/Snipaste_$yyyy-MM-dd_HH-mm-ss$.png\n"
+    )
+}
 
-[Update]
-check_on_start=false
-
-[Hotkey]
-enable=false
-";
+fn write_config(work: &Path) -> Result<(), String> {
+    for sub in ["out", "out/quick", "out/auto"] {
+        fs::create_dir_all(work.join(sub)).map_err(|e| e.to_string())?;
+    }
+    fs::write(work.join("config.ini"), config_text(work)).map_err(|e| format!("config.ini: {e}"))
+}
 
 pub fn prepare(reference: &str, work: &str) -> Result<(), String> {
     let src = Path::new(reference);
@@ -67,8 +75,7 @@ pub fn prepare(reference: &str, work: &str) -> Result<(), String> {
     let mut files = 0usize;
     let mut bytes = 0u64;
     copy_tree(src, src, &app, &mut files, &mut bytes)?;
-    fs::write(Path::new(work).join("config.ini"), CONFIG).map_err(|e| format!("config.ini: {e}"))?;
-    fs::create_dir_all(Path::new(work).join("out")).map_err(|e| e.to_string())?;
+    write_config(Path::new(work))?;
     println!("{{\"prepared\":{},\"files\":{files},\"bytes\":{bytes}}}", json_str(&app.display().to_string()));
     Ok(())
 }
@@ -232,6 +239,7 @@ pub fn run_script(work: &str, script: &str) -> Result<(), String> {
         return Err(format!("{} not found: run `prepare` first", exe.display()));
     }
     let text = fs::read_to_string(script).map_err(|e| format!("{script}: {e}"))?;
+    write_config(&work_dir)?;
     let config = work_dir.join("config.ini");
     let station = Station::create()?;
 

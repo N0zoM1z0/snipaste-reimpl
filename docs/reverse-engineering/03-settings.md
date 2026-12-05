@@ -121,13 +121,25 @@ Every page has "Restore Defaults"; hovering an option shows its explanation.
 
 ## File-name pattern variables
 
-The Naming Rules dialog documents date/time variables (4-/2-digit year,
-month 1–12 / 01–12, English month name and abbreviation, day, weekday name
-and abbreviation, hour 0–23 / 00–23, minute, second, millisecond with and
-without padding, timezone), special variables (title of the window active
-before snipping — full and limited to 50 characters, computer name, user
-name, operating system), environment variables (`%NAME%`), the illegal
-characters that are replaced and the allowed suffixes. Variables are
-written between `$` (date/time, e.g. `Snipaste_$yyyy-MM-dd_HH-mm-ss$`) or
-`%` (`%title%`, environment). Exact token spellings are pinned in P1 from
-the expansion function and checked through `sp-oracle` (`-o FILE_NAME`).
+Observed through `sp-oracle` (`snip --full -o <pattern>`):
+
+- `$…$` encloses a Qt date/time format, expanded with English names:
+  `$yyyy-MM-dd_HH-mm-ss-zzz$` → `2026-12-05_09-35-46-608`,
+  `$yy-M-d_H-m-s-z_MMMM_MMM_dddd_ddd_ap_AP$` →
+  `26-12-5_9-35-49-68_December_Dec_Saturday_Sat_am_AM`; `t` gives the
+  localized time-zone name.
+- `%title%` is the title of the window that was active before snipping
+  (empty when there is none); a variant limited to 50 characters exists
+  (token spelling still to confirm with a real window title).
+- Any other `%NAME%` is an environment variable (case-insensitive on
+  Windows: `%OS%` → `Windows_NT`, `%COMPUTERNAME%`, `%USERNAME%`); unknown
+  names expand to the empty string.
+- The default name is `Snipaste_$yyyy-MM-dd_HH-mm-ss$` (e.g.
+  `Snipaste_2026-12-05_09-34-27.png`).
+- `Output/quick_save_path` and `Output/auto_save_path` are full path
+  templates *including* the file name and extension
+  (`<folder>/Snipaste_$yyyy-MM-dd_HH-mm-ss$.png`); a folder alone is rejected
+  as "Invalid image file name". The default Quick Save folder is the user's
+  Desktop.
+- `-o FILE` paths are used as given: characters invalid in Windows file
+  names make the save fail rather than being replaced.

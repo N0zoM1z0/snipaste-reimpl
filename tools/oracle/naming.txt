@@ -1,0 +1,12 @@
+# File-name pattern expansion: default quick-save name (folder redirected to
+# $WORK\out\quick by the oracle config) and candidate tokens.
+snip --full -o quick-save
+@sleep 2500
+snip --full -o "$WORK\out\t1_$yyyy-MM-dd_HH-mm-ss-zzz$.png"
+@sleep 1500
+snip --full -o "$WORK\out\t2_$yy-M-d_H-m-s-z_MMMM_MMM_dddd_ddd_ap_AP$.png"
+@sleep 1500
+snip --full -o "$WORK\out\t3_[%title%]_[%title50%]_[%nonexistent_var%]_[%OS%].png"
+@sleep 1500
+snip --full -o "$WORK\out\t4_$'lit'yyyy$_$$_100%.png"
+@sleep 1500

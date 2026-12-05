@@ -23,5 +23,5 @@ cp "${SCRIPT}" "${WORK_WSL}/script.txt"
 if [[ "${ORACLE_PREPARE:-0}" == 1 || ! -f "${WORK_WSL}/app/Snipaste.exe" ]]; then
   "${WORK_WSL}/sp-oracle.exe" prepare "${SNIPASTE_WIN_DIR}" "${WORK}" </dev/null
 fi
-rm -rf "${WORK_WSL}/out" && mkdir -p "${WORK_WSL}/out"
+rm -rf "${WORK_WSL}/out"
 "${WORK_WSL}/sp-oracle.exe" run "${WORK}" "${WORK}\\script.txt" </dev/null | tee "build/oracle/$(basename "${SCRIPT}" .txt).jsonl"
