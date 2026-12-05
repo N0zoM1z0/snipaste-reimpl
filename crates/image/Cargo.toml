@@ -1,0 +1,16 @@
+[package]
+name = "sp-image"
+description = "Premultiplied RGBA images for snipaste-reimpl: blur, mosaic, shadows, transforms, resampling, codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sp-core.workspace = true
+png = "0.18"
+image = { version = "0.25", default-features = false, features = ["jpeg", "webp", "bmp", "gif", "png", "ico", "tiff", "tga"] }
+
+[lints]
+workspace = true

@@ -111,7 +111,9 @@ then:     element queries on the detector thread; magnifier, anchors and label r
 | Shadow | blur of the alpha channel (OpenGL or CPU) | alpha box blur, cached per pin size |
 
 All effects run on the CPU with explicit SIMD-friendly loops; no OpenGL or
-D3D device is created for them.
+D3D device is created for them. x86-64 builds target `x86-64-v2` (SSE4.2,
+POPCNT — already required by Windows 11 24H2) so those loops get packed
+32-bit integer multiplies and min/max.
 
 ## Text
 

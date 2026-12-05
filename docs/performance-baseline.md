@@ -65,3 +65,24 @@ The reference renders Gaussian blur with two OpenGL 4.3 compute passes
 shader; both fall back to the CPU when OpenGL is unusable
 (`General/gpu_acceleration`). Targets for our CPU path (single core,
 2560×1440 region): blur at any radius < 15 ms, mosaic < 5 ms. Measured in P1.
+
+### sp-image, first measurements (P1)
+
+`cargo run --release -p sp-image --example bench`, 2560×1440 synthetic
+screen, one thread, best of 5, x86-64-v2 build. Measured while other jobs
+kept the machine at load ≈ 11–15 on 20 cores, so these are upper bounds;
+to be re-measured on an idle machine.
+
+| Operation | Time |
+| --- | ---: |
+| Blur, full image, radius 10 / 30 / 100 | 50 / 21 / 17 ms |
+| Blur, 400×300 region, radius 30 | 1.0 ms |
+| Mosaic, full image, tile 8 / 20 | 8.6 / 7.1 ms |
+| Box shadow 1280×720, spread 20 | 7.5 ms |
+| Resize to 50 % (area) / 150 % (bilinear) | 16 / 76 ms |
+| PNG encode, fast (history) / zlib 6 (save) | 30 / 213 ms (1.37 / 0.54 MB) |
+
+Blur at σ ≥ 4 runs on a 2×/4×/8× downsampled copy, so wide blurs are
+cheaper than narrow ones. Next steps (P2, when the snipping window uses
+them): split rows/columns over 2–4 threads for full-screen operations and
+render zoomed image windows only for their visible part.
