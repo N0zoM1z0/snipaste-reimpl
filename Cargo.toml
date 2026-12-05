@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/core",
+    "crates/cli",
     "oracle",
 ]
 
@@ -14,6 +15,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 sp-core = { path = "crates/core" }
+sp-cli = { path = "crates/cli" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

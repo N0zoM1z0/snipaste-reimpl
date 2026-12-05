@@ -1,6 +1,6 @@
 [package]
 name = "sp-core"
-description = "Shared types for snipaste-reimpl: geometry and colors"
+description = "Shared types for snipaste-reimpl: geometry, colors and key chords"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
