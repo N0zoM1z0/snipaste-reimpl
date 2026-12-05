@@ -279,6 +279,7 @@ pub fn run_script(work: &str, script: &str) -> Result<(), String> {
             }
             "@wait-file" => wait_file(Path::new(&words[1]), words.get(2).and_then(|s| s.parse().ok()).unwrap_or(10_000)),
             "@clipboard" => station.with_station(|| save_clipboard(&words[1])).and_then(|r| r),
+            "@set-html" => station.with_station(|| set_html(&words[1])).and_then(|r| r),
             _ => {
                 let child = Child::spawn(&station, &exe, &words, &app)?;
                 match child.wait(Duration::from_secs(30)) {
@@ -339,6 +340,39 @@ fn wait_file(path: &Path, timeout_ms: u64) -> Result<String, String> {
 }
 
 /// Saves every format of interest on the current window station's clipboard.
+/// Puts a file's content on the private clipboard as "HTML Format" (the
+/// file holds the CF_HTML text, header included) and as plain text.
+fn set_html(path: &str) -> Result<String, String> {
+    use windows::Win32::System::DataExchange::{EmptyClipboard, RegisterClipboardFormatW, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+    let html = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let text: String = String::from_utf8_lossy(&html).chars().filter(|c| *c != '<').collect();
+    let put = |format: u32, bytes: &[u8]| -> Result<(), String> {
+        unsafe {
+            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?;
+            let p = GlobalLock(h) as *mut u8;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            let _ = GlobalUnlock(h);
+            SetClipboardData(format, windows::Win32::Foundation::HANDLE(h.0)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    };
+    unsafe {
+        OpenClipboard(HWND::default()).map_err(|e| format!("OpenClipboard: {e}"))?;
+        let _ = EmptyClipboard();
+        let mut h = html.clone();
+        h.push(0);
+        let r = put(RegisterClipboardFormatW(windows::core::w!("HTML Format")), &h).and_then(|_| {
+            let mut units: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+            units.extend_from_slice(&[0, 0]);
+            put(CF_UNICODETEXT, &units)
+        });
+        let _ = CloseClipboard();
+        r?;
+    }
+    Ok(format!("html {} bytes", html.len()))
+}
+
 fn save_clipboard(prefix: &str) -> Result<String, String> {
     let mut saved = Vec::new();
     unsafe {

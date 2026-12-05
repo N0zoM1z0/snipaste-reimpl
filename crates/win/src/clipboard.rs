@@ -131,6 +131,11 @@ pub fn set_html(owner: HWND, cf_html: &str, text: &str) -> bool {
     }
 }
 
+/// The clipboard's change counter (increments whenever its content changes).
+pub fn sequence() -> u32 {
+    unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+}
+
 /// Names of the formats on the clipboard (diagnostics).
 pub fn formats(owner: HWND) -> Vec<String> {
     use windows::Win32::System::DataExchange::{EnumClipboardFormats, GetClipboardFormatNameW};

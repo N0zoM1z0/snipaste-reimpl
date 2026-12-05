@@ -36,6 +36,9 @@ struct Pins {
     flashing: Vec<(HWND, u32)>,
     /// Closed pins that pasting brings back (newest last).
     closed: Vec<Pin>,
+    /// Clipboard sequence number when the last window was closed: pasting
+    /// recovers closed windows only while the clipboard is unchanged.
+    closed_seq: u32,
     hidden: bool,
     class_registered: bool,
 }
@@ -292,7 +295,11 @@ fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>)
 /// The paste command / hotkey.
 pub fn paste_clipboard() {
     // A closed pin comes back first.
-    if let Some(pin) = with_pins(|p| p.closed.pop()).flatten() {
+    // Closed windows come back while the clipboard is unchanged since the
+    // last close; anything copied since is pasted instead.
+    let seq = sp_win::clipboard::sequence();
+    let recovered = with_pins(|p| if p.closed_seq == seq { p.closed.pop() } else { None }).flatten();
+    if let Some(pin) = recovered {
         log!("paste: recovered a closed image window ({} more closed)", with_pins(|p| p.closed.len()).unwrap_or(0));
         create_window(pin, flash_on_paste());
         save_session();
@@ -650,6 +657,7 @@ fn close(hwnd: HWND, destroy: bool) {
         pin.set_annotating(false);
         with_pins(|p| {
             p.closed.push(pin);
+            p.closed_seq = sp_win::clipboard::sequence();
             while p.closed.len() > max {
                 p.closed.remove(0);
             }

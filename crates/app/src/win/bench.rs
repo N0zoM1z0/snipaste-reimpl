@@ -327,6 +327,27 @@ fn run_clipboard_selftest(args: &[String]) -> Result<String, String> {
             report.push(format!("{name}: read as {kind}, {}x{} in {ms:.0} ms", frame.width(), frame.height()));
         }
     }
+    // The paste key after closing a window: new clipboard content wins;
+    // with the clipboard unchanged the closed window comes back.
+    let text_size = |h: HWND| pins::test_state().iter().find(|s| s.0 == h).map(|s| (s.1.width, s.1.height));
+    sp_win::clipboard::set_text(owner, "first");
+    pins::paste_clipboard();
+    let first = pins::test_state().last().ok_or("no window")?.0;
+    let first_size = text_size(first);
+    pins::test_input(first, sp_snip::Input::KeyDown(sp_snip::Key::Esc, sp_snip::Mods::NONE));
+    sp_win::clipboard::set_text(owner, "the second, longer text");
+    pins::paste_clipboard();
+    let second = pins::test_state().last().ok_or("no window")?.0;
+    if pins::test_closed() != 1 || text_size(second) == first_size {
+        return Err("the paste key brought back the closed window instead of the new clipboard".into());
+    }
+    pins::test_input(second, sp_snip::Input::KeyDown(sp_snip::Key::Esc, sp_snip::Mods::NONE));
+    let n = pins::test_state().len();
+    pins::paste_clipboard();
+    if pins::test_state().len() != n + 1 || pins::test_closed() != 0 {
+        return Err("with the clipboard unchanged the closed window did not come back".into());
+    }
+    report.push("paste key: new clipboard pasted after a close; unchanged clipboard recovers".into());
     Ok(report.join("\n"))
 }
 

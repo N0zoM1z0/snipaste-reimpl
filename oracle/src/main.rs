@@ -24,6 +24,7 @@
 //! @sleep <ms>
 //! @wait-file <path> [<timeout ms>]   wait until a file exists and its size is stable
 //! @clipboard <path-prefix>        save the private clipboard: <prefix>.txt / .html / .png / .bmp
+//! @set-html <path>                put a CF_HTML file on the private clipboard (and its text)
 //! ```
 //!
 //! Each step prints one JSON line with its timing and result.

@@ -1,0 +1,21 @@
+# Reference rendering of clipboard HTML (paste-as-image)
+@set-html $WORK\html\chrome.html
+paste-as-image
+@sleep 2000
+@clipboard $WORK\out\ref-chrome
+@set-html $WORK\html\nested-tables.html
+paste-as-image
+@sleep 2000
+@clipboard $WORK\out\ref-nested-tables
+@set-html $WORK\html\vscode.html
+paste-as-image
+@sleep 2000
+@clipboard $WORK\out\ref-vscode
+@set-html $WORK\html\windows-terminal.html
+paste-as-image
+@sleep 2000
+@clipboard $WORK\out\ref-windows-terminal
+@set-html $WORK\html\word.html
+paste-as-image
+@sleep 2000
+@clipboard $WORK\out\ref-word

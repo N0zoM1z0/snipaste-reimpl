@@ -1,0 +1,16 @@
+@set-html $WORK\html\chrome.html
+paste
+@sleep 1500
+@set-html $WORK\html\nested-tables.html
+paste
+@sleep 1500
+@set-html $WORK\html\vscode.html
+paste
+@sleep 1500
+@set-html $WORK\html\windows-terminal.html
+paste
+@sleep 1500
+@set-html $WORK\html\word.html
+paste
+@sleep 1500
+@sleep 2000
