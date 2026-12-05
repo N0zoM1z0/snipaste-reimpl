@@ -17,6 +17,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("--selftest-snip") => return crate::win::bench::selftest_snip(&args[1..]),
         Some("--selftest-pin") => return crate::win::bench::selftest_pin(&args[1..]),
         Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(),
+        Some("--selftest-prefs") => return crate::win::bench::selftest_prefs(&args[1..]),
         _ => {}
     }
     let inv = match sp_cli::parse(&args) {

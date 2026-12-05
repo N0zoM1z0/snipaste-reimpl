@@ -103,6 +103,71 @@ fn lp(x: i32, y: i32) -> LPARAM {
     LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize))
 }
 
+/// Opens Preferences on a hidden desktop and saves a picture of it.
+pub fn selftest_prefs(args: &[String]) -> i32 {
+    let out = args.first().cloned().unwrap_or_else(|| "prefs.png".into());
+    let r = std::thread::spawn(move || -> Result<String, String> {
+        use windows::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
+        use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+        unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-prefs-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).map_err(|e| e.to_string())?;
+            SetThreadDesktop(desk).map_err(|e| e.to_string())?;
+            sp_win::screen::enable_dpi_awareness();
+            let (msg, snip_hwnd) = crate::win::app::create_windows().map_err(|e| e.to_string())?;
+            crate::win::app::install(crate::win::app::App {
+                cfg: crate::config::Config { settings: sp_settings::Settings::in_memory(), app_dir: std::env::temp_dir() },
+                msg,
+                snip_hwnd,
+                shaper: GdiShaper::default(),
+                snip: None,
+                hotkeys: Vec::new(),
+                cmds: None,
+                recent_areas: Vec::new(),
+                history_pos: None,
+                test_mode: true,
+                tray_added: false,
+                dupl: None,
+            });
+            crate::win::prefs::open();
+            let hwnd = crate::win::prefs::window().ok_or("no window")?;
+            let mut rc = windows::Win32::Foundation::RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+            let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+            let screen = GetDC(HWND::default());
+            let dc = CreateCompatibleDC(screen);
+            let bmp = CreateCompatibleBitmap(screen, w, h);
+            let old = SelectObject(dc, bmp);
+            let _ = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(2));
+            let mut bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+            let mut data = vec![0u8; (w * h * 4) as usize];
+            GetDIBits(dc, bmp, 0, h as u32, Some(data.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp);
+            let _ = DeleteDC(dc);
+            ReleaseDC(HWND::default(), screen);
+            for px in data.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+            let img = Image::from_raw(w as u32, h as u32, Order::Bgra, data).ok_or("size")?.converted(Order::Rgba);
+            std::fs::write(&out, sp_image::codec::encode_png(&img, &Default::default()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let _ = CloseDesktop(desk);
+            Ok(format!("preferences window {w}x{h} saved to {out}"))
+        }
+    })
+    .join();
+    match r {
+        Ok(Ok(s)) => {
+            println!("{s}");
+            0
+        }
+        Ok(Err(e)) => {
+            eprintln!("{e}");
+            1
+        }
+        Err(_) => 1,
+    }
+}
+
 /// Windows OCR on rendered text (no window involved).
 pub fn selftest_ocr() -> i32 {
     let img = crate::textimg::render_with(

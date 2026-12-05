@@ -253,6 +253,7 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, 2, w!("Paste"));
         let _ = AppendMenuW(menu, MF_STRING, 3, w!("Hide/Show images"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, 5, w!("Preferences..."));
         let _ = AppendMenuW(menu, MF_STRING, 4, w!("Open config file"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 9, w!("Quit"));
@@ -265,11 +266,8 @@ fn tray_menu(hwnd: HWND) {
             1 => start_snip(SnipArgs::default()),
             2 => crate::win::pins::on_global(Global::Paste),
             3 => crate::win::pins::on_global(Global::HideShow),
-            4 => {
-                if let Some(path) = with_app(|a| a.cfg.settings.path().map(|p| p.to_path_buf())).flatten() {
-                    let _ = std::process::Command::new("notepad.exe").arg(path).spawn();
-                }
-            }
+            4 => crate::win::commands::open_config(),
+            5 => crate::win::prefs::open(),
             9 => quit(),
             _ => {}
         }

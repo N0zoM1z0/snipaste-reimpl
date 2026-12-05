@@ -270,7 +270,7 @@ pub fn run(c: Command) {
                 }
             }
         }
-        Command::OpenPreferences => open_config(),
+        Command::OpenPreferences => crate::win::prefs::open(),
         Command::Docs => {
             let _ = std::process::Command::new("explorer.exe").arg("https://github.com/N0zoM1z0/snipaste-reimpl").spawn();
         }

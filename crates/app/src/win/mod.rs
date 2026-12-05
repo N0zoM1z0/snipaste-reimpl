@@ -7,4 +7,5 @@ pub mod icon;
 pub mod keys;
 pub mod output;
 pub mod pins;
+pub mod prefs;
 pub mod run;
