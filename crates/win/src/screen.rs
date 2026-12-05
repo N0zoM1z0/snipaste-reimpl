@@ -208,16 +208,134 @@ fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// Top-level windows in z-order (topmost first) plus their visible child
-/// windows as elements, in desktop coordinates, and each top-level
-/// window's handle (by `Region::window`). Windows of `exclude_pid` (our
-/// own process) are skipped unless `keep_own` accepts them (pins).
-pub fn snapshot_regions(origin: Point, exclude_pid: u32, keep_own: &dyn Fn(HWND) -> bool) -> (Regions, Vec<isize>) {
-    struct Ctx<'a> {
-        tops: Vec<(HWND, Rect)>,
-        exclude_pid: u32,
-        keep_own: &'a dyn Fn(HWND) -> bool,
+/// A top-level window of a snapshot (index = `Region::window`).
+#[derive(Clone, Debug)]
+pub struct WindowInfo {
+    pub hwnd: isize,
+    /// Lower-case file name of its program.
+    pub exe: String,
+    /// The detected rectangle, screen coordinates.
+    pub rect: Rect,
+}
+
+/// What [`snapshot_regions`] leaves out or treats specially.
+pub struct SnapshotOptions<'a> {
+    /// Our own process: its windows are skipped unless `own` accepts them.
+    pub exclude_pid: u32,
+    /// For our own windows to detect (image windows): the rectangle to use.
+    pub own: &'a dyn Fn(HWND) -> Option<Rect>,
+    /// Programs whose windows are not detected (`Snip/exclude_from_detection`, lower-case).
+    pub exclude_exes: &'a [String],
+}
+
+/// Monitors: (bounds, work area), screen coordinates.
+pub fn monitor_areas() -> Vec<(Rect, Rect)> {
+    unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(data.0 as *mut Vec<(Rect, Rect)>) };
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            if GetMonitorInfoW(hm, &mut mi).as_bool() {
+                let (m, w) = (mi.rcMonitor, mi.rcWork);
+                out.push((Rect::new(m.left, m.top, m.right - m.left, m.bottom - m.top), Rect::new(w.left, w.top, w.right - w.left, w.bottom - w.top)));
+            }
+        }
+        TRUE
     }
+    let mut v = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(HDC::default(), None, Some(cb), LPARAM(&mut v as *mut _ as isize));
+    }
+    v
+}
+
+fn exe_name(pid: u32) -> String {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let mut buf = [0u16; 512];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut n).is_ok();
+        let _ = windows::Win32::Foundation::CloseHandle(h);
+        if !ok {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buf[..n as usize]);
+        path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase()
+    }
+}
+
+/// The window's visible rectangle: DWM extended frame bounds, inset by the
+/// visible border on Windows 11 (not when maximized), else `GetWindowRect`.
+fn visible_rect(hwnd: HWND, maximized: bool) -> Option<Rect> {
+    let mut r = frame_rect(hwnd)?;
+    if !maximized {
+        let mut border = 0u32;
+        // DWMWA_VISIBLE_FRAME_BORDER_THICKNESS (Windows 11).
+        let ok = unsafe { DwmGetWindowAttribute(hwnd, windows::Win32::Graphics::Dwm::DWMWINDOWATTRIBUTE(37), &mut border as *mut _ as *mut c_void, 4).is_ok() };
+        if ok && border > 0 && border < 8 {
+            r = r.inflate(-(border as i32));
+        }
+    }
+    (r.width > 0 && r.height > 0).then_some(r)
+}
+
+/// Child-window rectangles prepared as element candidates: clipped to the
+/// window, without duplicates, smallest first, plus the rest of a pane
+/// beside a full-width or full-height child; the window itself left out.
+pub fn child_candidates(mut rects: Vec<Rect>, window: Rect) -> Vec<Rect> {
+    rects = rects.into_iter().filter_map(|r| r.intersect(window)).filter(|r| r.width > 0 && r.height > 0).collect();
+    let area = |r: &Rect| i64::from(r.width) * i64::from(r.height);
+    rects.sort_by_key(area);
+    rects.dedup();
+    rects.truncate(300);
+    let mut extra = Vec::new();
+    for (i, s) in rects.iter().enumerate() {
+        for b in &rects[i + 1..] {
+            if s == b || s.intersect(*b) != Some(*s) {
+                continue;
+            }
+            if s.width == b.width && s.x == b.x {
+                // Full-width child: the parts above and below it.
+                if s.y > b.y {
+                    extra.push(Rect::new(b.x, b.y, b.width, s.y - b.y));
+                }
+                if s.bottom() < b.bottom() {
+                    extra.push(Rect::new(b.x, s.bottom(), b.width, b.bottom() - s.bottom()));
+                }
+            } else if s.height == b.height && s.y == b.y {
+                if s.x > b.x {
+                    extra.push(Rect::new(b.x, b.y, s.x - b.x, b.height));
+                }
+                if s.right() < b.right() {
+                    extra.push(Rect::new(s.right(), b.y, b.right() - s.right(), b.height));
+                }
+            }
+        }
+    }
+    rects.extend(extra);
+    rects.sort_by_key(area);
+    rects.dedup();
+    rects.retain(|r| *r != window);
+    rects
+}
+
+/// Top-level windows in z-order (topmost first) with their child windows
+/// as element candidates, in desktop coordinates, and per window its
+/// handle and program. Filters and rectangles follow the reference:
+/// visible, not minimized, not cloaked, not click-through or disabled;
+/// maximized windows and windows on one monitor are clipped to its work
+/// area; the taskbar is kept as is; the desktop counts as one region per
+/// monitor work area.
+pub fn snapshot_regions(origin: Point, opts: &SnapshotOptions) -> (Regions, Vec<WindowInfo>) {
+    struct Ctx<'a, 'b> {
+        tops: Vec<(HWND, Rect, String, u8)>,
+        opts: &'a SnapshotOptions<'b>,
+        exes: std::collections::HashMap<u32, String>,
+    }
+    const NORMAL: u8 = 0;
+    const OWN: u8 = 1;
+    const TASKBAR: u8 = 2;
+    const DESKTOP: u8 = 3;
     unsafe extern "system" fn top(hwnd: HWND, data: LPARAM) -> BOOL {
         let ctx = unsafe { &mut *(data.0 as *mut Ctx) };
         unsafe {
@@ -225,64 +343,95 @@ pub fn snapshot_regions(origin: Point, exclude_pid: u32, keep_own: &dyn Fn(HWND)
                 return TRUE;
             }
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if ex & WS_EX_TRANSPARENT.0 != 0 {
+            let style = GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWL_STYLE) as u32;
+            if ex & WS_EX_TRANSPARENT.0 != 0 || style & 0x0800_0000 != 0 {
+                // Click-through or disabled.
                 return TRUE;
             }
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == ctx.exclude_pid && !(ctx.keep_own)(hwnd) {
+            if pid == ctx.opts.exclude_pid {
+                if let Some(r) = (ctx.opts.own)(hwnd) {
+                    ctx.tops.push((hwnd, r, String::new(), OWN));
+                }
                 return TRUE;
             }
-        }
-        let cls = class_name(hwnd);
-        if matches!(cls.as_str(), "Progman" | "WorkerW") {
-            // The desktop itself: keep, it is the fallback region.
-        }
-        if let Some(r) = frame_rect(hwnd) {
-            ctx.tops.push((hwnd, r));
+            let exe = ctx.exes.entry(pid).or_insert_with(|| exe_name(pid)).clone();
+            if !exe.is_empty() && ctx.opts.exclude_exes.contains(&exe) {
+                return TRUE;
+            }
+            let cls = class_name(hwnd);
+            let kind = match cls.as_str() {
+                "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => TASKBAR,
+                "Progman" | "WorkerW" => DESKTOP,
+                _ => NORMAL,
+            };
+            let maximized = windows::Win32::UI::WindowsAndMessaging::IsZoomed(hwnd).as_bool();
+            if let Some(r) = visible_rect(hwnd, maximized) {
+                ctx.tops.push((hwnd, r, exe, kind | if maximized { 0x10 } else { 0 }));
+            }
         }
         TRUE
     }
-    let mut ctx = Ctx { tops: Vec::new(), exclude_pid, keep_own };
+    let mut ctx = Ctx { tops: Vec::new(), opts, exes: std::collections::HashMap::new() };
     unsafe {
         let _ = EnumWindows(Some(top), LPARAM(&mut ctx as *mut _ as isize));
     }
+    let monitors = monitor_areas();
     let mut regions = Vec::new();
+    let mut infos = Vec::new();
     let shift = |r: Rect| Rect::new(r.x - origin.x, r.y - origin.y, r.width, r.height);
-    for (i, &(hwnd, r)) in ctx.tops.iter().enumerate() {
-        regions.push(Region { rect: shift(r), depth: 0, window: i as u32 });
-        // Child windows as elements (fast, no accessibility round-trips).
-        struct Kids {
-            out: Vec<(Rect, u32)>,
-            root: Rect,
-        }
-        unsafe extern "system" fn kid(h: HWND, data: LPARAM) -> BOOL {
-            let k = unsafe { &mut *(data.0 as *mut Kids) };
-            unsafe {
-                if IsWindowVisible(h).as_bool() {
-                    let mut wr = RECT::default();
-                    if GetWindowRect(h, &mut wr).is_ok() && wr.right - wr.left >= 4 && wr.bottom - wr.top >= 4 {
-                        let r = Rect::new(wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top);
-                        if let Some(r) = r.intersect(k.root) {
-                            k.out.push((r, 1));
-                        }
+    for (hwnd, r, exe, flags) in ctx.tops {
+        let (kind, maximized) = (flags & 0x0F, flags & 0x10 != 0);
+        let add = |rect: Rect, children: Vec<Rect>, regions: &mut Vec<Region>, infos: &mut Vec<WindowInfo>| {
+            let i = infos.len() as u32;
+            regions.push(Region { rect: shift(rect), depth: 0, window: i });
+            regions.extend(children.into_iter().map(|c| Region { rect: shift(c), depth: 1, window: i }));
+            infos.push(WindowInfo { hwnd: hwnd.0 as isize, exe: exe.clone(), rect });
+        };
+        match kind {
+            OWN | TASKBAR => add(r, Vec::new(), &mut regions, &mut infos),
+            DESKTOP => {
+                // The desktop: the work area of each monitor it covers.
+                for (_, work) in &monitors {
+                    if let Some(w) = work.intersect(r) {
+                        add(w, Vec::new(), &mut regions, &mut infos);
                     }
                 }
             }
-            TRUE
-        }
-        if i < 64 {
-            let mut k = Kids { out: Vec::new(), root: r };
-            unsafe {
-                let _ = EnumChildWindows(hwnd, Some(kid), LPARAM(&mut k as *mut _ as isize));
-            }
-            for (cr, d) in k.out.into_iter().take(400) {
-                if cr != r {
-                    regions.push(Region { rect: shift(cr), depth: d, window: i as u32 });
+            _ => {
+                let on: Vec<&(Rect, Rect)> = monitors.iter().filter(|(m, _)| m.intersect(r).is_some()).collect();
+                let r = if maximized || on.len() == 1 {
+                    let c = Point::new(r.x + r.width / 2, r.y + r.height / 2);
+                    let work = monitors.iter().find(|(m, _)| m.contains(c)).or(on.first().copied()).map(|(_, w)| *w);
+                    match work.and_then(|w| r.intersect(w)) {
+                        Some(clipped) => clipped,
+                        None => continue,
+                    }
+                } else {
+                    r
+                };
+                let mut kids: Vec<Rect> = Vec::new();
+                if infos.len() < 96 {
+                    unsafe extern "system" fn kid(h: HWND, data: LPARAM) -> BOOL {
+                        let k = unsafe { &mut *(data.0 as *mut Vec<Rect>) };
+                        unsafe {
+                            if k.len() < 600 && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+                                let mut wr = RECT::default();
+                                if GetWindowRect(h, &mut wr).is_ok() && wr.right > wr.left && wr.bottom > wr.top {
+                                    k.push(Rect::new(wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top));
+                                }
+                            }
+                        }
+                        TRUE
+                    }
+                    unsafe {
+                        let _ = EnumChildWindows(hwnd, Some(kid), LPARAM(&mut kids as *mut _ as isize));
+                    }
                 }
+                add(r, child_candidates(kids, r), &mut regions, &mut infos);
             }
         }
     }
-    let handles = ctx.tops.iter().map(|(h, _)| h.0 as isize).collect();
-    (Regions { regions }, handles)
+    (Regions { regions }, infos)
 }

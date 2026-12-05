@@ -90,7 +90,8 @@ impl Config {
         c.theme = s.color("Interface/theme_color", c.theme);
         c.border_width = s.float("Snip/border_width", f64::from(c.border_width)) as f32;
         c.detect_windows = s.bool("Snip/detect_windows", true);
-        c.detect_elements = s.bool("Snip/detect_ui_elements", false);
+        c.detect_elements = s.bool("Snip/detect_ui_elements", true);
+        c.animate_regions = s.bool("Snip/animated_region_transition", true);
         c.show_cursor = s.bool("Snip/capture_cursor", false) && !s.bool("Snip/never_capture_cursor", false);
         c.aux_lines = s.bool("Snip/auto_cross_lines", false);
         c.magnifier_grid = s.bool("Interface/show_magnifier_grid_lines", false);

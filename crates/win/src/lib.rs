@@ -8,4 +8,4 @@ pub mod instance;
 pub mod ocr;
 pub mod screen;
 pub mod text;
-pub mod uia;
+pub mod msaa;

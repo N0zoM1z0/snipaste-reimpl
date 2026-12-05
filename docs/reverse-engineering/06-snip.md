@@ -36,19 +36,52 @@ and the reference's log. Key bindings are listed in
 
 ## Window and element detection
 
-- Before a selection exists, the area under the cursor is highlighted:
-  top-level windows ("Auto detect windows") or UI elements — buttons,
-  menus, web page regions ("Auto detect UI elements"; Tab toggles between
-  the two; the mouse wheel enters element mode and walks parent/child
-  elements). A click selects the highlighted area.
-- Windows are taken in z-order with their visible frame (DWM bounds);
-  transparent, cloaked and Snipaste's own snipping windows are skipped;
-  Snipaste's image-window shadow and thumbnail frames are detectable.
-- Element detection queries accessibility interfaces off the UI thread and
-  avoids hung windows; programs listed in `Snip/crashes` use a safer
-  algorithm, programs in `Snip/exclude_from_detection` are ignored.
-- Optional animated transitions between detected regions
-  (`Snip/animated_region_transition`).
+Pinned down from the decompiled `WindowDetector`, `WindowDetector_win`,
+`ThreadedWindowDetector` and `Snipper` code.
+
+- **Modes.** Before a selection exists the region under the cursor is
+  highlighted: whole windows or UI elements. Element mode is the start
+  mode (`Snip/detect_ui_elements`, on); `Snip/detect_windows` switches
+  detection off entirely. Tab toggles the mode. The wheel: in window mode
+  wheel-down enters element mode (wheel-up does nothing); in element mode
+  wheel-up grows to the enclosing level, up to the window, and wheel-down
+  goes back. A level chosen with the wheel stays while the cursor moves
+  inside it. Holding the left button pauses detection; a click selects the
+  highlight. The region under the cursor is shown when the window appears,
+  before any mouse movement.
+- **Windows** are snapshotted once per snip (`EnumWindows`, z-order):
+  visible, not minimized, on the current virtual desktop, not
+  `WS_EX_TRANSPARENT`, not disabled, not cloaked; programs in
+  `Snip/exclude_from_detection` are left out. The rectangle is the DWM
+  extended frame, inset by the visible border on Windows 11 when not
+  maximized. Maximized windows and windows on one monitor are clipped to
+  that monitor's work area; the taskbar is kept as is; the desktop
+  background counts as the work area of the monitor under the cursor.
+  Each window's visible child windows are recorded too, clipped, without
+  duplicates, smallest first, plus the rest of a pane beside a full-width
+  or full-height child.
+- **Elements** are not snapshotted: each query does a live Microsoft
+  Active Accessibility walk on a worker thread (no UI Automation). From
+  `AccessibleObjectFromWindow(hwnd, OBJID_WINDOW)` — so title bar, menu
+  bar and client area are levels — it follows `accHitTest` to the deepest
+  object at the point, each level's `accLocation` clipped to the window.
+  Invisible objects end the descent; a walk stops after 100 ms or 60
+  levels; hung windows are not asked (60 ms `WM_NULL` probe). A child
+  window inside the found element wins over it. A walk taking over 500 ms
+  restarts the worker and adds the program to `Snip/crashes`; programs
+  there are detected by their child windows only.
+- **Timing.** The cursor is polled every 66 ms, one query in flight (at
+  most three queued). In element mode two re-checks follow 66 ms apart once
+  the cursor stops; a re-check may refine the highlight but never make it
+  larger (lazily built accessibility trees answer better the second time).
+- **Animation** (`Snip/animated_region_transition`): the drawn highlight
+  moves to a new region in 88 ms with an out-circ curve, starting from
+  where it is drawn (also mid-flight); the logical region changes at once.
+
+snipaste-reimpl follows this (`sp_snip::Snipper` element chain, re-checks
+and transitions; `sp_win::screen::snapshot_regions`, `sp_win::msaa`). It
+asks on cursor movement instead of polling, with the same one-in-flight
+rule.
 
 ## Selection
 

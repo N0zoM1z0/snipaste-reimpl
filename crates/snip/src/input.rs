@@ -67,4 +67,6 @@ pub enum Input {
     /// `Effect::FindElements`): rectangles in desktop pixels, deepest
     /// first, without the top-level window.
     Elements(Point, Vec<Rect>),
+    /// Time passed (milliseconds since any fixed origin); answers `Effect::Wake`.
+    Tick(u64),
 }

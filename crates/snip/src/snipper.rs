@@ -41,6 +41,8 @@ pub struct SnipConfig {
     pub border_width: f32,
     pub detect_windows: bool,
     pub detect_elements: bool,
+    /// Animated transitions between detected regions (88 ms, out-circ).
+    pub animate_regions: bool,
     pub show_cursor: bool,
     pub magnifier: bool,
     pub magnifier_pixels: u32,
@@ -69,7 +71,8 @@ impl Default for SnipConfig {
             theme: Rgba::rgb(30, 144, 255),
             border_width: 1.0,
             detect_windows: true,
-            detect_elements: false,
+            detect_elements: true,
+            animate_regions: true,
             show_cursor: false,
             magnifier: true,
             magnifier_pixels: 17,
@@ -142,6 +145,37 @@ pub enum Effect {
     /// Look up the UI elements at a desktop point (element mode); the
     /// platform answers with `Input::Elements`.
     FindElements(Point),
+    /// Send `Input::Tick` after this many milliseconds (animations, re-checks).
+    Wake(u32),
+}
+
+/// A highlight moving from one region to another.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Transition {
+    from: [f32; 4],
+    to: Rect,
+    /// Set by the first tick.
+    start: Option<u64>,
+}
+
+const TRANSITION_MS: f32 = 88.0;
+const RECHECK_MS: u32 = 66;
+const FRAME_MS: u32 = 8;
+
+fn rect4(r: Rect) -> [f32; 4] {
+    [r.x as f32, r.y as f32, r.right() as f32, r.bottom() as f32]
+}
+
+impl Transition {
+    fn at(&self, now: u64) -> ([f32; 4], bool) {
+        let Some(start) = self.start else { return (self.from, false) };
+        let t = ((now.saturating_sub(start)) as f32 / TRANSITION_MS).min(1.0);
+        // QEasingCurve::OutCirc.
+        let k = (1.0 - (t - 1.0) * (t - 1.0)).max(0.0).sqrt();
+        let to = rect4(self.to);
+        let v: [f32; 4] = std::array::from_fn(|i| self.from[i] + (to[i] - self.from[i]) * k);
+        (v, t >= 1.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,10 +213,22 @@ pub struct Snipper {
     hover: Option<Rect>,
     element_mode: bool,
     element_level: u32,
-    /// The platform's latest answer: where it was asked, the element chain.
-    found: Option<(Point, Vec<Rect>)>,
-    /// A question is out (its point).
-    asking: Option<Point>,
+    /// The platform's latest answer: where it was asked, the window it is
+    /// for, the element chain.
+    found: Option<(Point, u32, Vec<Rect>)>,
+    /// A question is out: its point and whether it is a re-check.
+    asking: Option<(Point, bool)>,
+    /// Re-checks left for the pointer's current position (lazily built
+    /// accessibility trees refine on a second look).
+    rechecks: u8,
+    /// A re-check is due at the next tick.
+    recheck_due: bool,
+    /// The highlight as drawn while it moves to `hover`.
+    anim: Option<Transition>,
+    /// Milliseconds from the last tick.
+    now: u64,
+    /// A wake-up is requested and not yet answered.
+    waking: bool,
     pub scene: Scene,
     pub editor: Annotator,
     toolbar_visible: bool,
@@ -214,6 +260,11 @@ impl Snipper {
             element_level: 0,
             found: None,
             asking: None,
+            rechecks: 0,
+            recheck_due: false,
+            anim: None,
+            now: 0,
+            waking: false,
             scene: Scene::new(),
             editor: Annotator::new(cfg.palette.clone(), cfg.theme),
             toolbar_visible: true,
@@ -277,6 +328,11 @@ impl Snipper {
         self.selection
     }
 
+    /// The detected region under the pointer (self-tests).
+    pub fn test_hover(&self) -> Option<Rect> {
+        self.hover
+    }
+
     pub fn tool(&self) -> Option<Tool> {
         self.editor.tool()
     }
@@ -322,6 +378,67 @@ impl Snipper {
 
     fn highlight(&self) -> Option<Rect> {
         self.selection.or(if matches!(self.phase, Phase::Detect | Phase::Pending { .. }) { self.hover } else { None })
+    }
+
+    /// The highlight as drawn: mid-transition while it moves.
+    fn drawn_highlight(&self) -> Option<Rect> {
+        if self.selection.is_none() && matches!(self.phase, Phase::Detect | Phase::Pending { .. }) {
+            if let Some(a) = &self.anim {
+                let (v, _) = a.at(self.now);
+                let (x0, y0) = (v[0].round() as i32, v[1].round() as i32);
+                return Some(Rect::new(x0, y0, (v[2].round() as i32 - x0).max(1), (v[3].round() as i32 - y0).max(1)));
+            }
+        }
+        self.highlight()
+    }
+
+    /// Sets the detected region, starting a transition from what is drawn.
+    fn set_hover(&mut self, r: Option<Rect>, fx: &mut Vec<Effect>) {
+        if r == self.hover {
+            return;
+        }
+        let drawn = self.drawn_highlight();
+        self.hover = r;
+        let animate = self.cfg.animate_regions
+            && self.selection.is_none()
+            && matches!(self.phase, Phase::Detect)
+            && drawn.is_some_and(|d| d.width > 1 && d.height > 1)
+            && r.is_some_and(|r| r.width > 1 && r.height > 1);
+        self.anim = match (animate, drawn, r) {
+            (true, Some(d), Some(to)) => Some(Transition { from: self.anim.map_or(rect4(d), |a| a.at(self.now).0), to, start: None }),
+            _ => None,
+        };
+        if self.anim.is_some() {
+            self.wake(0, fx);
+        }
+    }
+
+    fn wake(&mut self, ms: u32, fx: &mut Vec<Effect>) {
+        if !self.waking {
+            self.waking = true;
+            fx.push(Effect::Wake(ms));
+        }
+    }
+
+    fn on_tick(&mut self, now: u64, fx: &mut Vec<Effect>) {
+        self.now = now;
+        self.waking = false;
+        if let Some(a) = self.anim.as_mut() {
+            a.start.get_or_insert(now);
+            if a.at(now).1 {
+                self.anim = None;
+            } else {
+                self.wake(FRAME_MS, fx);
+            }
+        }
+        if std::mem::take(&mut self.recheck_due) && self.asking.is_none() && self.rechecks > 0 {
+            let p = ipt(self.pointer);
+            if self.element_mode && matches!(self.phase, Phase::Detect) && self.bounds().contains(p) {
+                self.rechecks -= 1;
+                self.asking = Some((p, true));
+                fx.push(Effect::FindElements(p));
+            }
+        }
     }
 
     fn toolbar(&self) -> Option<Bar<Action>> {
@@ -465,6 +582,9 @@ impl Snipper {
         if let Some(h) = self.highlight() {
             v.push(h.inflate((6.0 * self.scale()).ceil() as i32 + 2));
         }
+        if let Some(h) = self.drawn_highlight().filter(|_| self.anim.is_some()) {
+            v.push(h.inflate((6.0 * self.scale()).ceil() as i32 + 2));
+        }
         v.extend(self.label_rect());
         if let Some(tb) = self.toolbar() {
             v.push(tb.rect.inflate(1));
@@ -520,14 +640,29 @@ impl Snipper {
             Input::TextCommitted(text) => self.editor.commit_text(&mut self.scene, text),
             Input::TextCancelled => self.editor.cancel_text(),
             Input::Elements(at, chain) => {
+                let recheck = self.asking.is_some_and(|(_, r)| r);
                 self.asking = None;
-                self.found = Some((at, chain));
-                if matches!(self.phase, Phase::Detect | Phase::Pending { .. }) {
-                    self.hover = self.detect_at(ipt(self.pointer));
+                let window = self.src.regions.window_at(at).map(|w| w.window).unwrap_or(u32::MAX);
+                // A re-check may refine the highlight, never coarsen it.
+                let coarser = recheck && chain.first().zip(self.hover).is_some_and(|(n, h)| n.intersect(h) == Some(h));
+                if !coarser {
+                    self.found = Some((at, window, chain));
+                    if matches!(self.phase, Phase::Detect | Phase::Pending { .. }) && self.element_level == 0 {
+                        let h = self.detect_at(ipt(self.pointer));
+                        self.set_hover(h, &mut fx);
+                    }
                 }
-                // The pointer moved on meanwhile: ask about where it is now.
-                self.ask_elements(&mut fx);
+                if ipt(self.pointer) == at {
+                    if self.rechecks > 0 {
+                        self.recheck_due = true;
+                        self.wake(RECHECK_MS, &mut fx);
+                    }
+                } else {
+                    // The pointer moved on meanwhile: ask about where it is now.
+                    self.ask_elements(&mut fx);
+                }
             }
+            Input::Tick(now) => self.on_tick(now, &mut fx),
         }
         let mut damage = self.damage(before);
         if self.scene.len() != scene_before || matches!(fx.last(), Some(Effect::Redraw(_))) {
@@ -544,9 +679,16 @@ impl Snipper {
         let ip = ipt(p);
         match self.phase.clone() {
             Phase::Detect => {
-                self.hover = self.detect_at(ip);
                 fx.push(Effect::Cursor(CursorShape::Cross));
-                self.ask_elements(fx);
+                // A level chosen with the wheel stays while the pointer is inside it.
+                let hold = self.element_mode && self.element_level > 0 && self.hover.is_some_and(|h| h.contains(ip));
+                if !hold {
+                    self.element_level = 0;
+                    let h = self.detect_at(ip);
+                    self.set_hover(h, fx);
+                    self.rechecks = 2;
+                    self.ask_elements(fx);
+                }
             }
             Phase::Pending { start } => {
                 if start.dist(p) >= DRAG_THRESHOLD {
@@ -590,7 +732,7 @@ impl Snipper {
     }
 
     fn detect_at(&self, p: Point) -> Option<Rect> {
-        if !self.cfg.detect_windows && !self.element_mode {
+        if !self.cfg.detect_windows {
             return None;
         }
         let r = if self.element_mode {
@@ -602,19 +744,32 @@ impl Snipper {
         r.and_then(|r| r.intersect(self.bounds()))
     }
 
-    /// Elements at `p`, deepest first, ending with the window: the
-    /// platform's answer where it covers `p`, else the snapshot's child windows.
+    /// Nested levels at `p`, smallest first, ending with the window: the
+    /// platform's elements (where its answer is for this window) and the
+    /// snapshot's child windows; a child window inside an element is a
+    /// level of its own.
     fn element_chain(&self, p: Point) -> Vec<Rect> {
         let Some(win) = self.src.regions.window_at(p) else { return Vec::new() };
-        let mut chain: Vec<Rect> = match &self.found {
-            Some((_, found)) if found.iter().any(|r| r.contains(p)) => found.iter().filter(|r| r.contains(p) && r.intersect(win.rect).is_some()).copied().collect(),
-            _ => {
-                let levels = self.src.regions.levels_at(p);
-                (0..levels).filter_map(|l| self.src.regions.element_at(p, l).map(|r| r.rect)).collect()
+        let inside = |r: &Rect| r.contains(p) && r.intersect(win.rect) == Some(*r);
+        let mut cands: Vec<Rect> = Vec::new();
+        if let Some((_, w, found)) = &self.found {
+            if *w == win.window {
+                cands.extend(found.iter().copied().filter(inside));
             }
-        };
-        chain.push(win.rect);
-        chain.dedup();
+        }
+        cands.extend(self.src.regions.regions.iter().filter(|r| r.window == win.window && r.depth > 0).map(|r| r.rect).filter(inside));
+        cands.sort_by_key(|r| (i64::from(r.width) * i64::from(r.height), r.x, r.y));
+        cands.dedup();
+        // Keep a strictly nested chain: each level contains the one before.
+        let mut chain: Vec<Rect> = Vec::new();
+        for r in cands {
+            if chain.last().is_none_or(|l| *l != r && r.intersect(*l) == Some(*l)) {
+                chain.push(r);
+            }
+        }
+        if chain.last() != Some(&win.rect) {
+            chain.push(win.rect);
+        }
         chain
     }
 
@@ -622,13 +777,13 @@ impl Snipper {
     /// (one question at a time; the answer asks again if the pointer moved).
     fn ask_elements(&mut self, fx: &mut Vec<Effect>) {
         let p = ipt(self.pointer);
-        if !self.element_mode || !matches!(self.phase, Phase::Detect | Phase::Pending { .. }) || !self.bounds().contains(p) {
+        if !self.element_mode || !self.cfg.detect_windows || !matches!(self.phase, Phase::Detect | Phase::Pending { .. }) || !self.bounds().contains(p) {
             return;
         }
-        if self.asking.is_some() || self.found.as_ref().is_some_and(|(at, _)| *at == p) {
+        if self.asking.is_some() || self.found.as_ref().is_some_and(|(at, _, _)| *at == p) {
             return;
         }
-        self.asking = Some(p);
+        self.asking = Some((p, false));
         fx.push(Effect::FindElements(p));
     }
 
@@ -687,7 +842,11 @@ impl Snipper {
                     _ if self.selection.is_some() && self.scene.is_empty() => {
                         self.selection = None;
                         self.phase = Phase::Detect;
+                        self.anim = None;
+                        self.element_level = 0;
                         self.hover = self.detect_at(ip);
+                        self.rechecks = 2;
+                        self.ask_elements(fx);
                     }
                     _ if self.selection.is_some() => {}
                     _ => fx.push(Effect::Abort),
@@ -739,6 +898,7 @@ impl Snipper {
                     None if self.scene.is_empty() => {
                         self.selection = None;
                         self.phase = Phase::Pending { start: p };
+                        self.anim = None;
                         self.hover = None;
                     }
                     None => {}
@@ -789,17 +949,26 @@ impl Snipper {
         if self.editor.wheel(d) {
             return;
         }
-        if self.selection.is_none() {
-            // The wheel walks UI elements (enters element mode).
-            self.element_mode = true;
-            let levels = self.element_chain(ipt(self.pointer)).len() as u32;
-            if d > 0.0 {
-                self.element_level = (self.element_level + 1).min(levels.saturating_sub(1));
-            } else {
-                self.element_level = self.element_level.saturating_sub(1);
+        if self.selection.is_none() && self.cfg.detect_windows {
+            let p = ipt(self.pointer);
+            if !self.element_mode {
+                // Window mode: wheel down enters element mode (deepest element).
+                if d < 0.0 {
+                    self.element_mode = true;
+                    self.element_level = 0;
+                    let h = self.detect_at(p);
+                    self.set_hover(h, fx);
+                    self.ask_elements(fx);
+                }
+                return;
             }
-            self.hover = self.detect_at(ipt(self.pointer));
-            self.ask_elements(fx);
+            // Element mode: up grows to the enclosing level, down goes back in.
+            let chain = self.element_chain(p);
+            let cur = self.hover.and_then(|h| chain.iter().position(|r| r.intersect(h) == Some(h))).unwrap_or(0);
+            let next = if d > 0.0 { (cur + 1).min(chain.len().saturating_sub(1)) } else { cur.saturating_sub(1) };
+            self.element_level = next as u32;
+            let h = chain.get(next).and_then(|r| r.intersect(self.bounds()));
+            self.set_hover(h, fx);
         }
     }
 
@@ -891,7 +1060,8 @@ impl Snipper {
                 if sel.is_none() {
                     self.element_mode = !self.element_mode;
                     self.element_level = 0;
-                    self.hover = self.detect_at(ipt(self.pointer));
+                    let h = self.detect_at(ipt(self.pointer));
+                    self.set_hover(h, fx);
                     self.ask_elements(fx);
                 }
             }
@@ -974,7 +1144,7 @@ impl Snipper {
     /// Composes `clip` of the frame into `target` (desktop-sized, BGRA).
     pub fn render(&self, target: &mut Image, clip: Rect, shaper: &dyn TextShaper) {
         let Some(clip) = clip.intersect(self.bounds()) else { return };
-        let hl = self.highlight();
+        let hl = self.drawn_highlight();
         // 1. Masked screenshot, the highlighted area unmasked.
         let w4 = clip.width as usize * 4;
         for y in clip.y..clip.bottom() {

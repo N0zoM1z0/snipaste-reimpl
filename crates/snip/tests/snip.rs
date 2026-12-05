@@ -52,18 +52,20 @@ fn finishes(fx: &[Effect]) -> Vec<OutputKind> {
 }
 
 #[test]
-fn click_takes_the_detected_window_and_tab_switches_to_elements() {
+fn click_takes_the_detected_region_and_tab_switches_to_windows() {
+    // Element detection is the default: the child window under the cursor.
     let mut s = snipper();
     s.handle(Input::Move(p(150.0, 150.0)));
     s.handle(Input::Down(p(150.0, 150.0), Button::Left, Mods::NONE));
     s.handle(Input::Up(p(150.0, 150.0), Button::Left, Mods::NONE));
-    assert_eq!(s.selection(), Some(Rect::new(100, 100, 400, 300)));
+    assert_eq!(s.selection(), Some(Rect::new(120, 130, 120, 40)));
+    // Tab: whole windows.
     let mut s = snipper();
     s.handle(Input::KeyDown(Key::Tab, Mods::NONE));
     s.handle(Input::Move(p(150.0, 150.0)));
     s.handle(Input::Down(p(150.0, 150.0), Button::Left, Mods::NONE));
     s.handle(Input::Up(p(150.0, 150.0), Button::Left, Mods::NONE));
-    assert_eq!(s.selection(), Some(Rect::new(120, 130, 120, 40)));
+    assert_eq!(s.selection(), Some(Rect::new(100, 100, 400, 300)));
 }
 
 #[test]
@@ -164,8 +166,8 @@ fn damage_covers_what_changes() {
     let mut s = snipper();
     let fx = s.handle(Input::Move(p(150.0, 150.0)));
     let rects: Vec<Rect> = fx.iter().filter_map(|e| if let Effect::Redraw(r) = e { Some(*r) } else { None }).collect();
-    // The hovered window and the magnifier near the cursor are repainted.
-    assert!(rects.iter().any(|r| r.contains(Point::new(100, 100))));
+    // The hovered region and the magnifier near the cursor are repainted.
+    assert!(rects.iter().any(|r| r.contains(Point::new(120, 130))));
     assert!(rects.iter().any(|r| r.contains(Point::new(175, 175))));
 }
 
@@ -207,7 +209,7 @@ fn alt_tap_toggles_auxiliary_lines() {
 #[test]
 fn element_mode_asks_the_platform_one_question_at_a_time() {
     // No magnifier or tips: the test finds the highlight by unmasked pixels.
-    let mut s = snipper_with(SnipConfig { magnifier: false, show_tips: false, ..SnipConfig::default() });
+    let mut s = snipper_with(SnipConfig { magnifier: false, show_tips: false, detect_elements: false, animate_regions: false, ..SnipConfig::default() });
     let asks = |fx: &[Effect]| fx.iter().filter_map(|e| if let Effect::FindElements(p) = e { Some(*p) } else { None }).collect::<Vec<_>>();
     // Window mode never asks.
     assert!(asks(&s.handle(Input::Move(p(300.0, 300.0)))).is_empty());
@@ -261,4 +263,76 @@ fn render_highlight(s: &mut Snipper) -> (Rect, Image) {
         }
     }
     (Rect::new(x0, y0, x1 - x0 + 1, y1 - y0 + 1), f)
+}
+
+fn wakes(fx: &[Effect]) -> Vec<u32> {
+    fx.iter().filter_map(|e| if let Effect::Wake(ms) = e { Some(*ms) } else { None }).collect()
+}
+
+#[test]
+fn regions_move_with_an_out_circ_transition() {
+    let mut s = snipper_with(SnipConfig { magnifier: false, show_tips: false, ..SnipConfig::default() });
+    // First region: shown at once.
+    s.handle(Input::Move(p(150.0, 150.0)));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(120, 130, 120, 40));
+    // To the window: a transition starts (a wake-up is requested) …
+    let fx = s.handle(Input::Move(p(300.0, 300.0)));
+    assert_eq!(wakes(&fx), [0]);
+    s.handle(Input::Tick(1000));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(120, 130, 120, 40), "starts where it was");
+    // … half-way in time it is well past half-way (out-circ) …
+    let fx = s.handle(Input::Tick(1044));
+    assert!(!wakes(&fx).is_empty(), "keeps animating");
+    let mid = render_highlight(&mut s).0;
+    assert!(mid.x < 120 && mid.x > 100 && mid.width > 120 && mid.width < 400, "{mid:?}");
+    assert!(mid.x < 110, "out-circ: over half the way at half the time: {mid:?}");
+    // … and lands on the target; clicks use the target all along.
+    let fx = s.handle(Input::Tick(1100));
+    assert!(wakes(&fx).is_empty());
+    assert_eq!(render_highlight(&mut s).0, Rect::new(100, 100, 400, 300));
+    // Without animation the highlight jumps.
+    let mut s = snipper_with(SnipConfig { magnifier: false, show_tips: false, animate_regions: false, ..SnipConfig::default() });
+    s.handle(Input::Move(p(150.0, 150.0)));
+    let fx = s.handle(Input::Move(p(300.0, 300.0)));
+    assert!(wakes(&fx).is_empty());
+    assert_eq!(render_highlight(&mut s).0, Rect::new(100, 100, 400, 300));
+}
+
+#[test]
+fn rechecks_refine_and_wheel_levels_hold() {
+    let mut s = snipper_with(SnipConfig { magnifier: false, show_tips: false, animate_regions: false, ..SnipConfig::default() });
+    let asks = |fx: &[Effect]| fx.iter().filter(|e| matches!(e, Effect::FindElements(_))).count();
+    let at = Point::new(310, 305);
+    let (button, panel) = (Rect::new(290, 290, 40, 30), Rect::new(280, 280, 200, 100));
+    assert_eq!(asks(&s.handle(Input::Move(p(310.0, 305.0)))), 1);
+    // The first answer only knows the panel (a lazily built tree) …
+    let fx = s.handle(Input::Elements(at, vec![panel]));
+    assert_eq!(wakes(&fx), [66], "a re-check is scheduled");
+    assert_eq!(render_highlight(&mut s).0, panel);
+    // … the re-check finds the button inside it: refined.
+    assert_eq!(asks(&s.handle(Input::Tick(100))), 1);
+    let fx = s.handle(Input::Elements(at, vec![button, panel]));
+    assert_eq!(render_highlight(&mut s).0, button);
+    // A last re-check that comes back coarser is ignored.
+    assert_eq!(wakes(&fx), [66]);
+    assert_eq!(asks(&s.handle(Input::Tick(200))), 1);
+    let fx = s.handle(Input::Elements(at, vec![panel]));
+    assert_eq!(render_highlight(&mut s).0, button);
+    assert!(wakes(&fx).is_empty(), "no re-checks left");
+    // Wheel up to the panel; moving inside it keeps the panel …
+    s.handle(Input::Wheel(p(310.0, 305.0), 1.0, Mods::NONE));
+    assert_eq!(render_highlight(&mut s).0, panel);
+    s.handle(Input::Move(p(450.0, 360.0)));
+    assert_eq!(render_highlight(&mut s).0, panel);
+    // … leaving it goes back to the deepest region.
+    s.handle(Input::Move(p(150.0, 150.0)));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(120, 130, 120, 40));
+    // Window mode: wheel up does nothing, wheel down enters element mode.
+    let mut s = snipper_with(SnipConfig { magnifier: false, show_tips: false, animate_regions: false, detect_elements: false, ..SnipConfig::default() });
+    s.handle(Input::Move(p(150.0, 150.0)));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(100, 100, 400, 300));
+    s.handle(Input::Wheel(p(150.0, 150.0), 1.0, Mods::NONE));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(100, 100, 400, 300));
+    s.handle(Input::Wheel(p(150.0, 150.0), -1.0, Mods::NONE));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(120, 130, 120, 40));
 }

@@ -51,6 +51,11 @@ fn with_pins<R>(f: impl FnOnce(&mut Pins) -> R) -> Option<R> {
     PINS.with(|p| p.try_borrow_mut().ok().map(|mut g| f(&mut g)))
 }
 
+/// The image rectangle (screen) of an image window, for detection.
+pub fn image_rect_of(h: HWND) -> Option<Rect> {
+    with_pins(|p| p.shown.iter().find(|w| w.hwnd == h).map(|w| w.pin.image_rect())).flatten()
+}
+
 pub fn is_pin(h: HWND) -> bool {
     with_pins(|p| p.shown.iter().any(|w| w.hwnd == h)).unwrap_or(false)
 }

@@ -36,7 +36,8 @@ pub fn capture(args: &[String]) -> i32 {
         };
         let t1 = Instant::now();
         let monitors = sp_win::screen::monitors(origin);
-        let (regions, _) = sp_win::screen::snapshot_regions(origin, std::process::id(), &|_| false);
+        let opts = sp_win::screen::SnapshotOptions { exclude_pid: std::process::id(), own: &|_| None, exclude_exes: &[] };
+        let (regions, _) = sp_win::screen::snapshot_regions(origin, &opts);
         let cursor = sp_win::screen::capture_cursor().map(|(i, p)| (i, Point::new(p.x - origin.x, p.y - origin.y)));
         let t2 = Instant::now();
         size = (screen.width(), screen.height());
@@ -829,6 +830,76 @@ fn run_groups_selftest(_desk: isize) -> Result<String, String> {
     result
 }
 
+/// The snipping window on a hidden desktop over a real window: the element
+/// under the cursor is highlighted (via the accessibility worker), the
+/// wheel grows it, a click selects it.
+fn snip_elements_check(desk: isize, top: HWND, button: Rect, list: Rect, item: Rect) -> Result<String, String> {
+    use crate::win::app;
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL};
+    install_test_app()?;
+    app::with_app(|a| a.uia = Some(sp_win::msaa::ElementFinder::on_desktop(desk)));
+    let vs = sp_win::screen::virtual_screen();
+    let origin = Point::new(vs.x, vs.y);
+    let own = |_: HWND| None;
+    let opts = sp_win::screen::SnapshotOptions { exclude_pid: 0, own: &own, exclude_exes: &[] };
+    let (regions, windows) = sp_win::screen::snapshot_regions(origin, &opts);
+    if !windows.iter().any(|w| w.hwnd == top.0 as isize) {
+        return Err("the test window is not in the snapshot".into());
+    }
+    let screen = Image::new(vs.width as u32, vs.height as u32, Order::Bgra);
+    let monitors = sp_win::screen::monitors(origin);
+    let src = sp_snip::SnipSource { screen, monitors, regions, cursor: None };
+    app::open_session_with(src, vs, sp_cli::SnipArgs::default(), String::new(), std::time::Instant::now(), windows);
+    let snip_hwnd = app::with_app(|a| a.snip_hwnd).ok_or("no app")?;
+    let local = |r: Rect| Rect::new(r.x - origin.x, r.y - origin.y, r.width, r.height);
+    let send = |m: u32, wp: usize, x: i32, y: i32| unsafe {
+        SendMessageW(snip_hwnd, m, WPARAM(wp), lp(x - origin.x, y - origin.y));
+    };
+    let hover = || app::with_app(|a| a.snip.as_ref().and_then(|s| s.snipper.test_hover())).flatten();
+    let wait_for = |want: Rect| -> Result<std::time::Duration, String> {
+        let t = std::time::Instant::now();
+        let mut m = MSG::default();
+        loop {
+            unsafe {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+            if hover() == Some(local(want)) {
+                return Ok(t.elapsed());
+            }
+            if t.elapsed() > std::time::Duration::from_secs(5) {
+                return Err(format!("highlight {:?}, expected {:?}", hover(), local(want)));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    let c = |r: Rect| (r.x + r.width / 2, r.y + r.height / 2);
+    send(WM_MOUSEMOVE, 0, c(button).0, c(button).1);
+    let t_button = wait_for(button)?;
+    send(WM_MOUSEMOVE, 0, c(item).0, c(item).1);
+    let t_item = wait_for(item)?;
+    // Wheel up (in screen coordinates) until the list box is highlighted.
+    for _ in 0..3 {
+        if hover() == Some(local(list)) {
+            break;
+        }
+        unsafe {
+            SendMessageW(snip_hwnd, WM_MOUSEWHEEL, WPARAM(120 << 16), lp(c(item).0, c(item).1));
+        }
+    }
+    wait_for(list)?;
+    send(WM_LBUTTONDOWN, 1, c(item).0, c(item).1);
+    send(WM_LBUTTONUP, 0, c(item).0, c(item).1);
+    let sel = app::with_app(|a| a.snip.as_ref().and_then(|s| s.snipper.selection())).flatten();
+    app::end_snip();
+    if sel != Some(local(list)) {
+        return Err(format!("selection {sel:?}, expected the list {:?}", local(list)));
+    }
+    Ok(format!("snipping: button highlighted in {t_button:.0?}, list item in {t_item:.0?}, wheel to the list, click selects it"))
+}
+
 fn run_elements_selftest(desk: isize) -> Result<String, String> {
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::Graphics::Gdi::MapWindowPoints;
@@ -854,11 +925,14 @@ fn run_elements_selftest(desk: isize) -> Result<String, String> {
         }
         let _edit = child(WS_EX_CLIENTEDGE, w!("EDIT"), w!("text"), 0, (280, 20, 200, 28), 3);
         let _ = windows::Win32::Graphics::Gdi::UpdateWindow(top);
-        let finder = sp_win::uia::ElementFinder::on_desktop(desk);
+        let finder = sp_win::msaa::ElementFinder::on_desktop(desk);
         let ask = |x: i32, y: i32| -> Result<(Vec<Rect>, std::time::Duration), String> {
             let (tx, rx) = std::sync::mpsc::channel();
             let t = std::time::Instant::now();
-            finder.find(top.0 as isize, x, y, Box::new(move |c| {
+            let mut wr = windows::Win32::Foundation::RECT::default();
+            let _ = GetWindowRect(top, &mut wr);
+            let window = Rect::new(wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top);
+            finder.find(top.0 as isize, sp_core::Point::new(x, y), window, Box::new(move |c| {
                 let _ = tx.send(c);
             }));
             // UIA calls back into this thread's windows: keep pumping.
@@ -900,7 +974,9 @@ fn run_elements_selftest(desk: isize) -> Result<String, String> {
         if !deepest_ok || !chain2.iter().any(|r| r.contains(sp_core::Point::new(lr.x + 3, lr.y + 3))) {
             return Err(format!("list item {item:?} in {lr:?}: chain {chain2:?}"));
         }
+        // Through the snipping window: snapshot, highlight, wheel, click.
+        let through = snip_elements_check(desk, top, br, lr, item)?;
         let _ = DestroyWindow(top);
-        Ok(format!("elements selftest ok: button in {t1:.1?}, list item {} levels in {t2:.1?}", chain2.len()))
+        Ok(format!("elements selftest ok: button in {t1:.1?}, list item {} levels in {t2:.1?}; {through}", chain2.len()))
     }
 }

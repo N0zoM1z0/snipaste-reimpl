@@ -52,8 +52,8 @@ pub struct SnipSession {
     /// Title of the window active before snipping (file-name patterns).
     pub title: String,
     pub started: Instant,
-    /// Handles of the snapshot's top-level windows (by `Region::window`).
-    pub windows: Vec<isize>,
+    /// The snapshot's top-level windows (by `Region::window`).
+    pub windows: Vec<sp_win::screen::WindowInfo>,
 }
 
 pub struct App {
@@ -73,8 +73,8 @@ pub struct App {
     pub dupl: Option<sp_win::dxgi::Duplication>,
     /// The snipping crosshair, made on first use (size, cursor).
     pub crosshair: Option<(u32, HCURSOR)>,
-    /// UI Automation worker for element detection, started on first use.
-    pub uia: Option<sp_win::uia::ElementFinder>,
+    /// Accessibility (MSAA) worker for element detection, started on first use.
+    pub uia: Option<sp_win::msaa::ElementFinder>,
 }
 
 thread_local! {
@@ -345,7 +345,10 @@ pub fn start_snip(args: SnipArgs) {
     let cursor = sp_win::screen::capture_cursor().map(|(img, p)| (img, Point::new(p.x - origin.x, p.y - origin.y)));
     let monitors = sp_win::screen::monitors(origin);
     let pid = std::process::id();
-    let (regions, windows) = sp_win::screen::snapshot_regions(origin, pid, &|h| crate::win::pins::is_pin(h));
+    let exclude = with_app(|a| exe_list(&a.cfg.settings, "Snip/exclude_from_detection")).unwrap_or_default();
+    let own = |h: HWND| crate::win::pins::image_rect_of(h);
+    let opts = sp_win::screen::SnapshotOptions { exclude_pid: pid, own: &own, exclude_exes: &exclude };
+    let (regions, windows) = sp_win::screen::snapshot_regions(origin, &opts);
     let src = SnipSource { screen, monitors, regions, cursor };
     open_session_with(src, vs, args, title, started, windows);
 }
@@ -355,8 +358,15 @@ pub fn open_session(src: SnipSource, vs: Rect, args: SnipArgs, title: String, st
     open_session_with(src, vs, args, title, started, Vec::new());
 }
 
-/// [`open_session`] with the handles of the snapshot's top-level windows.
-fn open_session_with(src: SnipSource, vs: Rect, args: SnipArgs, title: String, started: Instant, windows: Vec<isize>) {
+/// Program names listed in a setting (comma separated, lower-case).
+pub fn exe_list(s: &sp_settings::Settings, key: &str) -> Vec<String> {
+    let mut v: Vec<String> = s.string(key, "").split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect();
+    v.dedup();
+    v
+}
+
+/// [`open_session`] with the snapshot's top-level windows.
+pub fn open_session_with(src: SnipSource, vs: Rect, args: SnipArgs, title: String, started: Instant, windows: Vec<sp_win::screen::WindowInfo>) {
     let origin = Point::new(vs.x, vs.y);
     let Some((snip_hwnd, cfg)) = with_app(|a| (a.snip_hwnd, a.cfg.snip_config())) else { return };
     let mut snipper = Snipper::new(src, cfg);
@@ -472,6 +482,7 @@ pub fn end_snip() {
     let hwnd = with_app(|a| a.snip_hwnd).unwrap_or_default();
     crate::win::textbox::discard();
     unsafe {
+        let _ = KillTimer(hwnd, TICK_TIMER);
         let _ = ReleaseCapture();
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
@@ -634,30 +645,53 @@ pub fn dispatch(hwnd: HWND, fx: Vec<Effect>) {
             Effect::History(d) => replay(hwnd, d),
             Effect::Refresh => refresh(hwnd),
             Effect::FindElements(p) => find_elements(hwnd, p),
+            Effect::Wake(ms) => unsafe {
+                SetTimer(hwnd, TICK_TIMER, ms.max(1), None);
+            },
         }
     }
 }
 
-/// Asks the UI Automation worker about the elements at a desktop point; the
-/// answer comes back as `Input::Elements` (an empty chain for our own windows).
+/// Asks the accessibility worker about the elements at a desktop point; the
+/// answer comes back as `Input::Elements`. Our own windows and programs in
+/// `Snip/crashes` get an empty answer (their child windows are used).
 fn find_elements(hwnd: HWND, p: Point) {
     let snip = hwnd.0 as isize;
     let none = move || crate::win::commands::run_on_ui(move || feed(HWND(snip as *mut _), Input::Elements(p, Vec::new())));
     let target = with_app(|a| {
         let s = a.snip.as_ref()?;
         let w = s.snipper.source().regions.window_at(p)?.window as usize;
-        Some((s.windows.get(w).copied(), s.origin))
+        let info = s.windows.get(w)?.clone();
+        let crashes = exe_list(&a.cfg.settings, "Snip/crashes");
+        Some((info, s.origin, crashes))
     })
     .flatten();
-    let Some((Some(target), origin)) = target else { return none() };
-    if crate::win::pins::is_pin(HWND(target as *mut _)) {
+    let Some((info, origin, crashes)) = target else { return none() };
+    if info.exe.is_empty() || crashes.contains(&info.exe) || crate::win::pins::is_pin(HWND(info.hwnd as *mut _)) {
         return none();
     }
-    let reply: sp_win::uia::Reply = Box::new(move |chain| {
+    let reply: sp_win::msaa::Reply = Box::new(move |chain| {
         let chain: Vec<Rect> = chain.into_iter().map(|r| Rect::new(r.x - origin.x, r.y - origin.y, r.width, r.height)).collect();
         crate::win::commands::run_on_ui(move || feed(HWND(snip as *mut _), Input::Elements(p, chain)));
     });
-    with_app(|a| a.uia.get_or_insert_with(sp_win::uia::ElementFinder::new).find(target, origin.x + p.x, origin.y + p.y, reply));
+    let at = Point::new(origin.x + p.x, origin.y + p.y);
+    let stuck = with_app(|a| a.uia.get_or_insert_with(sp_win::msaa::ElementFinder::new).find(info.hwnd, at, info.rect, reply)).flatten();
+    if let Some(slow) = stuck {
+        // Like the reference: a program that holds the walk too long is
+        // detected by its child windows from now on.
+        let exe = with_app(|a| a.snip.as_ref().and_then(|s| s.windows.iter().find(|w| w.hwnd == slow).map(|w| w.exe.clone()))).flatten().unwrap_or_default();
+        if !exe.is_empty() {
+            with_app(|a| {
+                let mut list = exe_list(&a.cfg.settings, "Snip/crashes");
+                if !list.contains(&exe) {
+                    list.push(exe.clone());
+                    a.cfg.settings.set_string("Snip/crashes", &list.join(", "));
+                    let _ = a.cfg.settings.save();
+                }
+            });
+            log!("detection: {exe} did not answer accessibility queries within 500 ms; added to Snip/crashes");
+        }
+    }
 }
 
 fn refresh(hwnd: HWND) {
@@ -768,11 +802,27 @@ pub fn blit(hdc: HDC, img: &Image, clip: Rect) {
     }
 }
 
+/// Timer for `Effect::Wake` (one-shot).
+const TICK_TIMER: usize = 21;
+
+/// Milliseconds on a monotonic clock (for `Input::Tick`).
+fn tick_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
 unsafe extern "system" fn snip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use sp_snip::Button;
     match msg {
         WM_PAINT => {
             paint(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == TICK_TIMER => {
+            unsafe {
+                let _ = KillTimer(hwnd, TICK_TIMER);
+            }
+            feed(hwnd, Input::Tick(tick_ms()));
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),

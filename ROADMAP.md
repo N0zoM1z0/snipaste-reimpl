@@ -38,7 +38,7 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 
 - [x] Capture of the virtual desktop (BitBlt; opt-in DXGI duplication), monitors with DPI, cursor capture.
 - [x] Snipping window: mask, border, anchors, size label, magnifier with color formats, cross lines, toolbar and property bar, keyboard adjustments.
-- [x] Window detection from a z-order snapshot; UI elements (Tab / wheel) from UI Automation, looked up asynchronously at the pointer by a worker thread (one cached round trip per tree level, latest request wins, timeouts for hung programs), child windows from the snapshot meanwhile (`--selftest-elements`).
+- [x] Window and element detection as the reference does it (see `docs/reverse-engineering/06-snip.md`): element mode first, MSAA hit-test descent on a worker with watchdog and `Snip/crashes`, refine-only re-checks, wheel levels that hold, 88 ms out-circ transitions, reference window filters and clipping (`--selftest-elements` runs it end to end on a hidden desktop).
 - [x] Every annotation tool in the toolbar; text through a native edit box (IME-safe); outputs: copy (PNG + DIBV5), Save As, Quick Save, copy as file, pin, OCR, QR/barcode, `-o` chains, auto save.
 - [x] Snip history records and replay (`,` / `.`), history areas (R), refresh (F5), `--area/--size/--full/--last/--active-window/--active-screen/--delay/--hold`.
 - [ ] HDR correction, custom snip dialog and presets, selection thumbnail, printing, sounds.
