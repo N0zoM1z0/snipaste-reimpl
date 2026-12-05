@@ -76,6 +76,13 @@ pub struct SnipScene<'a> {
     pub commands_raw: &'a [u8],
 }
 
+impl SnipRecord<'_> {
+    /// The visible annotations of the record's scene.
+    pub fn annotations(&self) -> Result<crate::refscene::RefScene> {
+        crate::refscene::scene(&mut Reader::new(self.scene_raw), self.version)
+    }
+}
+
 impl<'a> SnipRecord<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self> {
         let mut r = Reader::new(data);

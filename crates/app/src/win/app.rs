@@ -322,7 +322,7 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 5, w!("Preferences..."));
         let _ = AppendMenuW(menu, MF_STRING, 4, w!("Open config file"));
-        let _ = AppendMenuW(menu, MF_STRING, 6, w!("Import snip history from Snipaste..."));
+        let _ = AppendMenuW(menu, MF_STRING, 6, w!("Import from Snipaste..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 9, w!("Quit"));
         let mut p = POINT::default();
@@ -355,17 +355,37 @@ pub fn quit() {
     unsafe { PostQuitMessage(0) };
 }
 
-/// "Import snip history from Snipaste…": the reference's `.sp1` records
-/// become ours (in the background; a notification tells the result).
+/// "Import from Snipaste…": the reference's snip records (with their
+/// annotations) become ours, and each of its image groups a new group of
+/// ours — in the background; a notification tells the result.
 fn import_history() {
     let Some(src) = sp_win::dialog::pick_folder(HWND::default(), "") else { return };
     let Some((dst, keep)) = with_app(|a| (a.cfg.history_dir().join("snip"), a.cfg.max_history().max(1))) else { return };
     let vs = sp_win::screen::virtual_screen();
+    let (_, scale) = sp_win::screen::work_area_at(Point::new(vs.x + vs.width / 2, vs.y + vs.height / 2));
     std::thread::spawn(move || {
-        let (done, skipped) = crate::history::import_reference(std::path::Path::new(&src), &dst, keep, (vs.x, vs.y));
-        crate::log!("import: {done} record(s) from {src}, {skipped} skipped");
-        let text = if done == 0 { format!("No snip records found in {src}.") } else { format!("{done} snip record(s) imported; press , and . while snipping to see them.") };
-        crate::win::commands::run_on_ui(move || crate::win::commands::notify("Import", &text));
+        let dir = std::path::Path::new(&src);
+        let (done, skipped) = crate::history::import_reference(dir, &dst, keep, (vs.x, vs.y));
+        let groups: Vec<(String, usize, Vec<u8>)> =
+            crate::refimport::groups(dir, scale).into_iter().map(|(name, pins)| (name, pins.len(), sp_pin::session::encode(pins.iter()))).collect();
+        crate::log!("import: {done} snip record(s) from {src}, {skipped} skipped; {} group(s)", groups.len());
+        crate::win::commands::run_on_ui(move || {
+            let mut windows = 0;
+            for (name, n, record) in &groups {
+                if crate::win::groups::add_group(name, record).is_some() {
+                    windows += n;
+                }
+            }
+            let mut text = Vec::new();
+            if done > 0 {
+                text.push(format!("{done} snip record(s); press , and . while snipping to see them"));
+            }
+            if !groups.is_empty() {
+                text.push(format!("{} image group(s) with {windows} window(s); switch to them from the tray menu", groups.len()));
+            }
+            let text = if text.is_empty() { format!("Nothing to import found in {src}.") } else { format!("Imported {}.", text.join(", ")) };
+            crate::win::commands::notify("Import", &text);
+        });
     });
 }
 

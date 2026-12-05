@@ -83,8 +83,8 @@ pub fn save(dir: &Path, rec: &Record, keep: usize) -> std::io::Result<PathBuf> {
 /// folder, its `history` folder or `history/snip`) into our records in
 /// `dst`, oldest first, so `,` / `.` reach them. The reference stores the
 /// selection in desktop coordinates; `origin` is the desktop's top-left now.
-/// Annotations stay behind (the reference keeps them as an undo stack that
-/// is not decoded yet). Returns (imported, skipped).
+/// Annotations come along (the reference keeps them as an undo stack, which
+/// is converted to ours). Returns (imported, skipped).
 pub fn import_reference(src: &Path, dst: &Path, keep: usize, origin: (i32, i32)) -> (usize, usize) {
     let sp1 = |d: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(d)
@@ -121,7 +121,8 @@ pub fn import_reference(src: &Path, dst: &Path, keep: usize, origin: (i32, i32))
         let sel = r.selection;
         let selection = if bounds.intersect(sel) == Some(sel) { sel } else { Rect::new(sel.x - origin.0, sel.y - origin.1, sel.width, sel.height) };
         let created_ms = r.scene.as_ref().map_or(mtime, |s| s.created_ms);
-        let rec = Record { created_ms, origin, selection, screen, items: Vec::new() };
+        let items = r.annotations().map(|s| crate::refimport::items(&s)).unwrap_or_default();
+        let rec = Record { created_ms, origin, selection, screen, items };
         if save(dst, &rec, keep).is_ok() {
             done += 1;
         } else {

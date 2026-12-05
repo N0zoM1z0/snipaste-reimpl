@@ -353,6 +353,20 @@ pub fn export(indices: &[usize], path: &Path) -> std::io::Result<()> {
 
 /// Adds the groups of an archive (names made unique). Returns the index of
 /// the first imported group.
+/// Adds a group with a unique name made from `name` and its windows'
+/// record; returns its index.
+pub fn add_group(name: &str, record: &[u8]) -> Option<usize> {
+    let unique = (1..).map(|k| if k == 1 { name.to_string() } else { format!("{name} ({k})") }).find(|n| with_groups(|x| x.find(n).is_none()).unwrap_or(true))?;
+    let Some(Ok(i)) = with_groups(|x| x.create(&unique)) else { return None };
+    let id = with_groups(|x| x.list()[i].id.clone()).unwrap_or_default();
+    if let Some(p) = record_path(&id) {
+        write_record(&p, record, next_seq());
+    }
+    save_index();
+    refresh_manager();
+    Some(i)
+}
+
 pub fn import(path: &Path) -> Result<usize, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let entries = sp_formats::zip::read(&data).map_err(|e| e.to_string())?;
@@ -361,19 +375,10 @@ pub fn import(path: &Path) -> Result<usize, String> {
     let mut first = None;
     for g in sub.list() {
         let record = entries.iter().find(|(n, _)| *n == format!("groups/{}.sprec", g.id)).map(|(_, d)| d.clone()).unwrap_or_default();
-        let unique = (1..)
-            .map(|k| if k == 1 { g.name.clone() } else { format!("{} ({k})", g.name) })
-            .find(|n| with_groups(|x| x.find(n).is_none()).unwrap_or(true))
-            .unwrap();
-        let Some(Ok(i)) = with_groups(|x| x.create(&unique)) else { continue };
-        let id = with_groups(|x| x.list()[i].id.clone()).unwrap_or_default();
-        if let Some(p) = record_path(&id) {
-            write_record(&p, &record, next_seq());
+        if let Some(i) = add_group(&g.name, &record) {
+            first.get_or_insert(i);
         }
-        first.get_or_insert(i);
     }
-    save_index();
-    refresh_manager();
     first.ok_or_else(|| "Fail to import group.".into())
 }
 

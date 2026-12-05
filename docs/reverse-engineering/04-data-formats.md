@@ -1,5 +1,9 @@
 # 04 — Data Formats (history, restore, groups)
 
+The byte-level layouts of windows, scenes and the restore file are in
+[10-history-records.md](10-history-records.md) (writers and readers side
+by side); this page keeps the overview.
+
 All records are Qt `QDataStream` streams, big-endian, written atomically
 (`QSaveFile`: temp file + rename). Field layouts below are for the current
 record version; item-level layouts of annotations are pinned in P1 against

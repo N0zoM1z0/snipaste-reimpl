@@ -4,6 +4,7 @@
 
 pub mod datastream;
 pub mod reference;
+pub mod refscene;
 pub mod zip;
 
 #[cfg(test)]
