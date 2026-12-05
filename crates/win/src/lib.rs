@@ -5,5 +5,6 @@ pub mod clipboard;
 pub mod dialog;
 pub mod dxgi;
 pub mod instance;
+pub mod ocr;
 pub mod screen;
 pub mod text;

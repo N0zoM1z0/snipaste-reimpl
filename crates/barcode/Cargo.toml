@@ -1,0 +1,18 @@
+[package]
+name = "sp-barcode"
+description = "QR code and barcode decoding for snipaste-reimpl (pure Rust)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sp-image.workspace = true
+rxing = { version = "0.7", default-features = false }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+sp-core.workspace = true

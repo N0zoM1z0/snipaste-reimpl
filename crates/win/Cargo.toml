@@ -12,10 +12,17 @@ sp-core.workspace = true
 sp-image.workspace = true
 sp-paint.workspace = true
 sp-snip.workspace = true
+sp-ocr.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Foundation",
+    "Win32_System_Registry",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dwm",

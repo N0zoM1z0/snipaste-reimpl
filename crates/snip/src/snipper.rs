@@ -89,6 +89,7 @@ pub enum OutputKind {
     Print,
     CopyAsFile,
     Ocr,
+    Barcode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -797,6 +798,7 @@ impl Snipper {
                 self.scene.redo();
             }
             Action::Ocr => fx.push(Effect::Finish { kind: OutputKind::Ocr, with_shadow: false }),
+            Action::Barcode => fx.push(Effect::Finish { kind: OutputKind::Barcode, with_shadow: false }),
             Action::Close => fx.push(Effect::Abort),
             Action::Pin => fx.push(Effect::Finish { kind: OutputKind::Pin, with_shadow: m.ctrl }),
             Action::Save => fx.push(Effect::Finish { kind: if m.shift { OutputKind::QuickSave } else { OutputKind::Save }, with_shadow: m.ctrl }),

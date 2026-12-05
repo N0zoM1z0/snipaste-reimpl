@@ -103,6 +103,37 @@ fn lp(x: i32, y: i32) -> LPARAM {
     LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize))
 }
 
+/// Windows OCR on rendered text (no window involved).
+pub fn selftest_ocr() -> i32 {
+    let img = crate::textimg::render_with(
+        "Hello Snipaste 2026\n文字识别 测试",
+        &sp_paint::FontSpec { size: 36.0, ..Default::default() },
+        Rgba::BLACK,
+        Rgba::WHITE,
+        16,
+        &GdiShaper::default(),
+    );
+    let r = std::thread::spawn(move || {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        use sp_ocr::OcrEngine;
+        sp_win::ocr::WindowsOcr.recognize(&img)
+    })
+    .join();
+    match r {
+        Ok(Ok(res)) => {
+            println!("OCR lines: {:?}", res.lines);
+            if res.text().contains("Snipaste 2026") { 0 } else { 1 }
+        }
+        Ok(Err(e)) => {
+            eprintln!("OCR failed: {e}");
+            1
+        }
+        Err(_) => 1,
+    }
+}
+
 /// Pins on a hidden desktop: zoom, rotate, close/recover, destroy, text pins.
 pub fn selftest_pin(_args: &[String]) -> i32 {
     let handle = std::thread::spawn(move || -> Result<String, String> {

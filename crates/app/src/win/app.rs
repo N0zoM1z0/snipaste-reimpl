@@ -107,6 +107,7 @@ pub fn create_windows() -> windows::core::Result<(HWND, HWND)> {
         };
         RegisterClassW(&snip_class);
         let msg = CreateWindowExW(WS_EX_TOOLWINDOW, w!("SnipasteReimplMain"), w!("snipaste-reimpl"), WS_POPUP, 0, 0, 0, 0, None, None, inst, None)?;
+        crate::win::commands::set_ui_window(msg);
         let snip = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             w!("SnipasteReimplSnipper"),
@@ -217,12 +218,32 @@ unsafe extern "system" fn msg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             run_commands();
             LRESULT(0)
         }
+        crate::win::commands::WM_APP_RUN => {
+            crate::win::commands::on_run(lp);
+            LRESULT(0)
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
+}
+
+pub fn show_tray_menu() {
+    if let Some(h) = with_app(|a| a.msg) {
+        tray_menu(h);
+    }
+}
+
+thread_local! {
+    static WHITEBOARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LAST_ESC: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whiteboard sessions need a double Esc to quit.
+pub fn set_whiteboard(on: bool) {
+    WHITEBOARD.with(|w| w.set(on));
 }
 
 fn tray_menu(hwnd: HWND) {
@@ -430,6 +451,7 @@ pub fn end_snip() {
         let _ = ReleaseCapture();
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
+    set_whiteboard(false);
     with_app(|a| a.snip = None);
 }
 
@@ -807,6 +829,13 @@ unsafe extern "system" fn snip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if wp.0 == 0x1B && WHITEBOARD.with(|w| w.get()) {
+                let now = Instant::now();
+                let double = LAST_ESC.with(|l| l.replace(Some(now))).is_some_and(|t| now - t < std::time::Duration::from_millis(400));
+                if !double {
+                    return LRESULT(0);
+                }
+            }
             if let Some(k) = keys::key(wp.0 as u32) {
                 feed(hwnd, Input::KeyDown(k, keys::mods()));
             }

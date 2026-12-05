@@ -277,6 +277,10 @@ fn set_hidden(hidden: bool) {
     }
 }
 
+pub fn set_hidden_pub(hidden: bool) {
+    set_hidden(hidden);
+}
+
 pub fn on_global(g: Global) {
     match g {
         Global::Paste => paste_clipboard(),

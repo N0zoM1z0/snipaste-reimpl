@@ -16,6 +16,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("--bench-capture") => return crate::win::bench::capture(&args[1..]),
         Some("--selftest-snip") => return crate::win::bench::selftest_snip(&args[1..]),
         Some("--selftest-pin") => return crate::win::bench::selftest_pin(&args[1..]),
+        Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(),
         _ => {}
     }
     let inv = match sp_cli::parse(&args) {
@@ -65,6 +66,9 @@ pub fn main(args: Vec<String>) -> i32 {
         tray_added: false,
         dupl: None,
     };
+    if a.cfg.settings.contains("start_on_boot") {
+        crate::win::commands::apply_startup(a.cfg.settings.bool("start_on_boot", false));
+    }
     if a.cfg.settings.bool("Snip/fast_capture", false) {
         a.dupl = sp_win::dxgi::Duplication::new().ok();
     }

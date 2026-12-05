@@ -31,6 +31,7 @@ pub enum Action {
     Undo,
     Redo,
     Ocr,
+    Barcode,
     Close,
     Pin,
     Save,
@@ -64,7 +65,7 @@ impl<T: Copy> Bar<T> {
 pub fn buttons() -> Vec<Option<Action>> {
     let mut v: Vec<Option<Action>> = Tool::ALL.iter().map(|&t| Some(Action::Tool(t))).collect();
     v.push(None); // separator
-    v.extend([Some(Action::Undo), Some(Action::Redo), None, Some(Action::Ocr), None]);
+    v.extend([Some(Action::Undo), Some(Action::Redo), None, Some(Action::Ocr), Some(Action::Barcode), None]);
     v.extend([Some(Action::Close), Some(Action::Pin), Some(Action::Save), Some(Action::Copy)]);
     v
 }
@@ -249,6 +250,25 @@ pub fn draw_icon(pm: &mut sk::PixmapMut<'_>, action: Action, r: Rect, ink: Rgba,
             line(&mut pb, &[(0.3, 0.95), (0.05, 0.95), (0.05, 0.7)]);
             line(&mut pb, &[(0.3, 0.32), (0.7, 0.32)]);
             line(&mut pb, &[(0.5, 0.32), (0.5, 0.72)]);
+        }
+        Action::Barcode => {
+            // Three finder squares and a few modules.
+            let mut cb = sk::PathBuilder::new();
+            for (x, y) in [(0.05, 0.05), (0.6, 0.05), (0.05, 0.6)] {
+                let (a, b) = p(x, y);
+                if let Some(rc) = sk::Rect::from_xywh(a, b, 0.35 * s, 0.35 * s) {
+                    cb.push_rect(rc);
+                }
+            }
+            for (x, y) in [(0.62, 0.62), (0.82, 0.62), (0.72, 0.82)] {
+                let (a, b) = p(x, y);
+                if let Some(rc) = sk::Rect::from_xywh(a, b, 0.14 * s, 0.14 * s) {
+                    cb.push_rect(rc);
+                }
+            }
+            if let Some(path) = cb.finish() {
+                pm.stroke_path(&path, &paint(ink), &stroke((s / 14.0).max(1.0)), sk::Transform::identity(), None);
+            }
         }
         Action::Close => {
             line(&mut pb, &[(0.15, 0.15), (0.85, 0.85)]);

@@ -143,6 +143,7 @@ pub fn perform(kind: OutputKind, img: Image, ctx: &Context) {
         }
         OutputKind::Print => crate::win::commands::print_image(img),
         OutputKind::Ocr => crate::win::commands::ocr_image(img),
+        OutputKind::Barcode => crate::win::commands::barcode_image(img, false),
     }
     auto_save_after(kind, ctx);
 }
