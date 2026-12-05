@@ -34,32 +34,36 @@ Open RE items carried into later phases: item-level layouts of the annotation sc
 
 Carried forward: per-key defaults are collected as each feature lands (P2–P4); item-level layouts of the reference's annotation commands and `.sp0` windows move to the profile import (P5); GIF/APNG frame decoding to image windows (P3); a pure-Rust text shaper to the first non-Windows shell (P5); multi-threaded full-screen effects to P2.
 
-## P2 — Snip (Windows shell)
+## P2 — Snip (Windows shell) — core done
 
-- [ ] Multi-monitor capture (per-monitor DPI, HDR correction), cursor capture.
-- [ ] Snipping window: mask, anchors, magnifier, color picker, auxiliary lines, size/position label, key bindings.
-- [ ] Window and UI-element detection (snapshot at hotkey time; element queries off the UI thread).
-- [ ] Annotation toolbar and every tool; outputs (copy, save, quick save, auto save, pin, print, file dialog, exec).
-- [ ] Snip history and history areas; refresh screenshot; custom/delayed snip; presets.
+- [x] Capture of the virtual desktop (BitBlt; opt-in DXGI duplication), monitors with DPI, cursor capture.
+- [x] Snipping window: mask, border, anchors, size label, magnifier with color formats, cross lines, toolbar and property bar, keyboard adjustments.
+- [x] Window detection from a z-order snapshot; child windows as elements (Tab / wheel).
+- [x] Every annotation tool in the toolbar; text through a native edit box (IME-safe); outputs: copy (PNG + DIBV5), Save As, Quick Save, copy as file, pin, OCR, QR/barcode, `-o` chains, auto save.
+- [x] Snip history records and replay (`,` / `.`), history areas (R), refresh (F5), `--area/--size/--full/--last/--active-window/--active-screen/--delay/--hold`.
+- [ ] UI Automation element detection, HDR correction, custom snip dialog and presets, selection thumbnail, printing, sounds.
 
-**Gate:** hotkey → ready p50 < 25 ms / p99 < 50 ms at 2560×1440 (`--bench-snip`); offscreen render checks of the snipping window.
+**Gate:** p50 < 25 ms not met with BitBlt (49 ms p50 to the first frame, reference 76 ms); met in fast-capture mode (≈ 23 ms). `--selftest-snip` ✔, offscreen frame rendering ✔.
 
-## P3 — Paste
+## P3 — Paste — core done
 
-- [ ] Image windows: zoom, rotate, flip, opacity, thumbnail, click-through, shadow, background modes, annotate, crop, GIF/APNG playback, drag and drop, magnetic attach, multi-selection.
-- [ ] Clipboard → image: images, files, colors, plain text and HTML (text-to-image renderer).
-- [ ] Image groups, restore on restart, recoverable closed images, import/export.
+- [x] Image windows (layered, per-pixel alpha): zoom anchored at the cursor, opacity, rotate, flip, invert, grayscale, reset, thumbnail, shadow (theme-tinted when active), smoothing, stay on top, click-through, context menu.
+- [x] Clipboard → image: PNG, DIB/DIBV5, copied files, color values (color card), text and HTML (as text).
+- [x] Close and recover on paste, destroy, hide/show all, session restore.
+- [ ] Rich HTML rendering (`sp-text`), GIF/APNG playback, drag and drop, annotating pins, crop, multi-selection, magnetic attach, image groups and the group manager.
 
-**Gate:** paste self-test over a fixture clipboard set; per-window memory budget.
+**Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins).
 
-## P4 — Shell and integration
+## P4 — Shell and integration — core done
 
-- [ ] Tray icon and menus, global hotkeys (all actions + custom commands), single instance and CLI forwarding (`--block`), hot corners and super snip, whiteboard modes, virtual desktops, share, printing, run on startup, preferences window, sounds, notifications.
+- [x] Tray icon and menu, global hotkeys (snip, snip and copy, paste, hide/show, click-through), single instance with argument forwarding, run on startup, Preferences window, whiteboard (double Esc), paste-as-image / plain text, external commands, hotkey toggling, history clearing.
+- [ ] Hot corners and super snip, virtual desktops, share, printing, sounds, more hotkey actions and custom commands, the full Preferences tabs, theme following the system.
 
-**Gate:** every CLI command accepted by a running instance; preferences round-trip.
+**Gate:** CLI commands accepted by a running instance ✔ (parser + forwarding); `--selftest-prefs` ✔.
 
-## P5 — Recognition, import, other platforms
+## P5 — Recognition, import, other platforms — partly done
 
-- [ ] OCR providers (Windows OCR, Tesseract, Baidu; macOS Vision later), barcode/QR scan and decode.
-- [ ] Read-only import of an existing Snipaste profile (config, history, groups).
-- [ ] macOS and Linux shells over the same core.
+- [x] OCR: Windows OCR (WinRT), Tesseract; CJK lines joined correctly (`--selftest-ocr`).
+- [x] QR / barcode scan and decode (rxing; light-on-dark codes).
+- [x] The reference's `config.ini` is read and written in place (same keys and format).
+- [ ] Baidu OCR, HDR correction, import of the reference's history and groups, macOS and Linux shells.

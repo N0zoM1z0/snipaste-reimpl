@@ -1,0 +1,71 @@
+# Usage
+
+## Build
+
+```bash
+cargo test --workspace                                              # core crates, any OS
+cargo build --release --target x86_64-pc-windows-gnu -p sp-app      # target/x86_64-pc-windows-gnu/release/snipaste-reimpl.exe
+```
+
+Copy `snipaste-reimpl.exe` into a folder of its own and run it. It keeps
+`config.ini` and `history/` next to the executable (portable), like the
+reference; `--config=PATH` selects another settings file. Placed in a
+Snipaste folder it reads and writes the same `config.ini`. Quit the
+reference first: both want the same hotkeys.
+
+## Keys
+
+| | |
+| --- | --- |
+| F1 | snip (tray left click too) |
+| Ctrl+F1 | snip and copy |
+| F3 | paste the clipboard as an image window (brings back the last closed one first) |
+| Shift+F3 | hide / show all image windows |
+
+While snipping: click a highlighted window or drag an area; arrows move
+it, Ctrl/Shift+arrows grow/shrink it, W/A/S/D move the cursor by a pixel,
+Ctrl+A takes the screen (again: all screens), Tab switches window/element
+detection, Alt shows the magnifier (C copies the color, Shift changes its
+format), Ctrl+1…9 or T/B/E pick tools, Ctrl+Z/Ctrl+Y undo/redo, Enter or
+double click copies, Ctrl+S saves, Ctrl+Shift+S quick-saves, Ctrl+T or
+middle click pins, `,` / `.` replay earlier snips, R reuses earlier areas,
+F5 refreshes the screenshot, Esc or right click leaves.
+
+Image windows: wheel zooms at the cursor, Ctrl+wheel changes opacity,
+1/2 rotate, 3/4 flip, 5 grayscale, 6 inverts, middle click resets (twice
+restores the zoom), Shift+double click toggles the thumbnail, Esc or
+double click closes (F3 brings it back), Shift+Esc destroys, Ctrl+C
+copies, right click opens the menu.
+
+## Command line
+
+The reference's grammar (`docs/reverse-engineering/02-command-line.md`),
+forwarded to the running instance:
+
+```text
+snipaste-reimpl snip --full -o "D:\shots\$yyyy-MM-dd_HH-mm-ss$.png"
+snipaste-reimpl snip --active-window --shadow -o clipboard
+snipaste-reimpl snip -o file-dialog;clipboard
+snipaste-reimpl paste --files D:\pics\ a.png b.png --pos 100 100
+snipaste-reimpl barcode-decode D:\qr.png
+snipaste-reimpl whiteboard --color white
+snipaste-reimpl exit
+```
+
+## Settings
+
+Tray menu → Preferences for the common options; everything else is in
+`config.ini` with the reference's keys (see
+`docs/reverse-engineering/03-settings.md`). Additions of ours:
+`Snip/fast_capture=true` keeps a DXGI duplication alive for ~23 ms snips
+on one monitor (costs GPU and memory while idle).
+
+## Self-tests (no window on your desktop)
+
+```text
+snipaste-reimpl --selftest-snip <dir>    snipping window on a hidden desktop, Quick Save checked
+snipaste-reimpl --selftest-pin           image windows on a hidden desktop
+snipaste-reimpl --selftest-ocr           Windows OCR on rendered text
+snipaste-reimpl --selftest-prefs <png>   picture of the Preferences window
+snipaste-reimpl --bench-capture [N]      timings of a snip start (captures into memory only)
+```

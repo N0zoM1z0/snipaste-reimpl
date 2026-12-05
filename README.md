@@ -37,9 +37,12 @@ first.
 
 ## Status
 
-P0 (harness, specifications, baseline) and P1 (OS-independent core crates)
-are done; next is P2, the Windows snipping window. See
-[ROADMAP.md](ROADMAP.md).
+P0–P1 are done; the Windows application covers the core of P2–P5:
+snipping with detection, annotation and all outputs, image windows,
+tray, hotkeys, Preferences, OCR and QR/barcode recognition. Open items
+are listed per phase in [ROADMAP.md](ROADMAP.md) and per feature in
+[docs/feature-inventory.md](docs/feature-inventory.md). How to build and
+use it: [docs/usage.md](docs/usage.md).
 
 ## Workspace
 
@@ -51,6 +54,12 @@ crates/
   formats/   sp-formats   QDataStream primitives, the reference's history/group records
   settings/  sp-settings  config.ini exactly like QSettings, file-name patterns
   cli/       sp-cli       the reference command grammar
+  snip/      sp-snip      the snipping window as a state machine (selection, toolbar, magnifier, outputs)
+  pin/       sp-pin       image windows as state (view transforms, frame, input)
+  barcode/   sp-barcode   QR codes and barcodes (rxing)
+  ocr/       sp-ocr       OCR engine trait, Tesseract
+  win/       sp-win       Windows: capture, detection, clipboard, GDI text, OCR, dialogs, instance pipe
+  app/       sp-app       snipaste-reimpl.exe
 oracle/      sp-oracle    runs the reference isolated (own window station, own config)
 tools/
   re/  ida/  oracle/     reverse-engineering helpers and oracle scripts (outputs stay in re-cache/)
