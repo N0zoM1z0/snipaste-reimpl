@@ -25,6 +25,37 @@ pub const HOTKEYS: &[(&str, &str, &[KeyChord])] = &[
     ("empty_group", "Empty the current image group", &[]),
 ];
 
+/// Global actions that are command lines (the reference binds any command
+/// to a hotkey): name under `[Hotkey]`, label, command. Unassigned by default.
+pub const COMMAND_HOTKEYS: &[(&str, &str, &str)] = &[
+    ("snip_and_pin", "Snip and pin", "snip -o pin"),
+    ("snip_copy_and_pin", "Snip, copy and pin", "snip -o clipboard;pin"),
+    ("snip_with_shadow", "Snip with shadow", "snip --shadow"),
+    ("snip_full_screen", "Snip and copy the full screen", "snip --full -o clipboard"),
+    ("snip_active_window", "Snip the active window", "snip --active-window"),
+    ("snip_active_screen", "Snip the active screen", "snip --active-screen"),
+    ("snip_last_area", "Snip and copy the last area", "snip --last -o clipboard"),
+    ("delayed_snip", "Delayed snip (3 s)", "snip --delay 3"),
+    ("custom_snip", "Custom snip", "snip --custom"),
+    ("ocr", "Snip and copy text (OCR)", "snip -o ocr_clipboard"),
+    ("paste_as_image", "Paste as image", "paste-as-image"),
+    ("paste_as_plain_text", "Paste as plain text", "paste-as-plain-text"),
+    ("pick_color", "Pick color", "pick-color"),
+    ("barcode_scan", "Scan QR code / barcode", "barcode-scan"),
+    ("whiteboard", "Whiteboard", "whiteboard"),
+    ("transparent_whiteboard", "Transparent whiteboard", "transparent-whiteboard"),
+    ("toggle_hot_corners", "Disable/enable hot corners", "toggle-hot-corners"),
+    ("clear_snip_history", "Clear snip history", "clear-snip-history"),
+    ("show_tray_menu", "Show tray menu", "show-tray-menu"),
+    ("open_notepad", "Open Notepad", "external notepad.exe"),
+    // Stays registered while the global hotkeys are disabled.
+    ("toggle_hotkeys", "Disable/enable global hotkeys", "toggle-hotkeys"),
+];
+
+/// Number of custom command rows (`[Commands]` `N_hotkey`, `N_command`,
+/// `N_blacklist`; ours).
+pub const CUSTOM_COMMANDS: usize = 6;
+
 impl Config {
     /// `config.ini` next to the executable, or the `--config` path.
     pub fn load(app_dir: &Path, override_path: Option<&str>) -> Config {
@@ -88,6 +119,8 @@ impl Config {
         let mut c = SnipConfig::default();
         c.mask = s.color("Snip/mask_color", c.mask);
         c.theme = self.theme();
+        c.size_unit = sp_snip::SizeUnit::parse(&s.string("Snip/size_unit", "px"));
+        c.aspect = sp_snip::parse_ratio(&s.string("Snip/aspect_ratio", ""));
         c.border_width = s.float("Snip/border_width", f64::from(c.border_width)) as f32;
         c.detect_windows = s.bool("Snip/detect_windows", true);
         c.detect_elements = s.bool("Snip/detect_ui_elements", true);

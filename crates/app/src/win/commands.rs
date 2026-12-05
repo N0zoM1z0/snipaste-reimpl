@@ -107,6 +107,7 @@ pub fn ocr_image(img: Image) {
             Ok(r) if !r.lines.is_empty() => {
                 let text = r.text();
                 copy_text(&text);
+                crate::win::sound::after_ocr();
                 crate::win::pins::paste_command(sp_cli::PasteArgs { source: sp_cli::PasteSource::Plain(text), pos: None });
             }
             Ok(_) => notify("Text Recognition", "No text was found."),
@@ -271,13 +272,13 @@ pub fn run(c: Command) {
                 let on = match t {
                     Toggle::Enable => true,
                     Toggle::Disable => false,
-                    Toggle::Toggle => a.hotkeys.is_empty(),
+                    Toggle::Toggle => !a.cfg.hotkeys_enabled(),
                 };
                 a.cfg.settings.set_bool("Hotkey/enable", on);
+                let _ = a.cfg.settings.save();
+                // Off keeps the toggle hotkey itself registered.
                 app::unregister_hotkeys(a);
-                if on {
-                    app::register_hotkeys(a);
-                }
+                app::register_hotkeys(a);
             });
         }
         Command::ClearSnipHistory => {
@@ -300,8 +301,13 @@ pub fn run(c: Command) {
         Command::SwitchGroupPrev => crate::win::groups::switch_prev(),
         Command::EmptyGroup => crate::win::groups::empty_current(),
         Command::ShowGroupManager => crate::win::groups::manager(),
-        // Hot corners land later; the purchase dialog does not exist.
-        Command::HotCorners(_) | Command::ShowPurchaseDialog => {}
+        Command::HotCorners(t) => crate::win::corners::set(match t {
+            Toggle::Enable => Some(true),
+            Toggle::Disable => Some(false),
+            Toggle::Toggle => None,
+        }),
+        // The purchase dialog does not exist.
+        Command::ShowPurchaseDialog => {}
         Command::Snip(_) | Command::Paste(_) | Command::ToggleImages | Command::Exit => {}
     }
 }

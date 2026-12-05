@@ -143,3 +143,19 @@ Observed through `sp-oracle` (`snip --full -o <pattern>`):
   Desktop.
 - `-o FILE` paths are used as given: characters invalid in Windows file
   names make the save fail rather than being replaced.
+
+## Keys of our own
+
+Settings snipaste-reimpl adds where the reference's names are encrypted or
+it has none (the reference ignores them):
+
+| Key | Meaning |
+| --- | --- |
+| `Snip/size_unit` | size label unit: `px`, `dip`, `pt` |
+| `Snip/aspect_ratio` | locked aspect ratio (`W:H` or a number), empty = unlocked |
+| `Snip/super_snip_action` | command line run by a hot corner (default `snip`) |
+| `Snip/fast_capture` | keep a DXGI duplication for faster captures |
+| `Hotkey/<action>` | the actions of `COMMAND_HOTKEYS` (`snip_and_pin`, `snip_full_screen`, `ocr`, `pick_color`, `whiteboard`, `toggle_hotkeys`, …) |
+| `Commands/N_hotkey`, `N_command`, `N_blacklist` | custom commands 1–6: a hotkey runs a command line unless a listed program is in front |
+| `Paste/confirm_close_multiple`, `Paste/confirm_destroy_multiple` | ask before closing / destroying several selected windows |
+| `OCR/provider=builtin`, `OCR/model_dir` | the built-in PP-OCR engine |

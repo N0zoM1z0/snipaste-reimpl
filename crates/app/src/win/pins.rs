@@ -474,6 +474,10 @@ fn set_hidden(hidden: bool) {
     }
 }
 
+pub fn hidden() -> bool {
+    with_pins(|p| p.hidden).unwrap_or(false)
+}
+
 pub fn set_hidden_pub(hidden: bool) {
     set_hidden(hidden);
 }

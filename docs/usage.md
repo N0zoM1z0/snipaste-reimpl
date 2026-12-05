@@ -33,6 +33,15 @@ magnifier); a panel in a free corner lists the keys for the current state
 double click copies, Ctrl+S saves, Ctrl+Shift+S quick-saves, Ctrl+T or
 middle click pins, `,` / `.` replay earlier snips, R reuses earlier areas,
 F5 refreshes the screenshot, Esc or right click leaves.
+The size label above the selection takes a typed size (click the
+numbers), switches units (px, dip, pt), locks the aspect ratio for
+resizing and new selections, and turns rounded corners on (the wheel over
+that button sets the radius).
+
+Hot corners (Preferences, Hot corners): resting the cursor in a screen
+corner runs the super-snip action (`snip` by default), optionally only with
+a modifier held and never over listed programs. Every global action and
+any command line can have a hotkey (Hotkeys and Commands tabs).
 
 Image windows: wheel zooms at the cursor, Ctrl+wheel changes opacity,
 1/2 rotate, 3/4 flip, 5 grayscale, 6 inverts, middle click resets (twice

@@ -248,6 +248,16 @@ pub fn monitor_areas() -> Vec<(Rect, Rect)> {
     v
 }
 
+/// The program (lower-case file name) of the foreground window.
+pub fn foreground_exe() -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        if pid == 0 { String::new() } else { exe_name(pid) }
+    }
+}
+
 fn exe_name(pid: u32) -> String {
     use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     unsafe {

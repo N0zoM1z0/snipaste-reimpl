@@ -62,6 +62,73 @@ pub struct SnipConfig {
     pub magnifier_tips: bool,
     /// Alt never toggles auxiliary lines.
     pub no_aux_toggle: bool,
+    /// Unit of the size label (`Snip/size_unit`).
+    pub size_unit: SizeUnit,
+    /// Locked aspect ratio, width / height (`Snip/aspect_ratio`).
+    pub aspect: Option<f32>,
+}
+
+/// Units of the size label: pixels, device-independent pixels, points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeUnit {
+    Px,
+    Dip,
+    Pt,
+}
+
+impl SizeUnit {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Px => "px",
+            Self::Dip => "dip",
+            Self::Pt => "pt",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "dip" => Self::Dip,
+            "pt" => Self::Pt,
+            _ => Self::Px,
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Px => Self::Dip,
+            Self::Dip => Self::Pt,
+            Self::Pt => Self::Px,
+        }
+    }
+
+    /// A length in pixels in this unit at display scale `scale`.
+    pub fn of(self, px: i32, scale: f32) -> f32 {
+        match self {
+            Self::Px => px as f32,
+            Self::Dip => px as f32 / scale,
+            Self::Pt => px as f32 / scale * 0.75,
+        }
+    }
+}
+
+/// `"16:9"`, `"1.5"` → width / height.
+pub fn parse_ratio(s: &str) -> Option<f32> {
+    let s = s.trim();
+    let r = match s.split_once(':') {
+        Some((a, b)) => a.trim().parse::<f32>().ok()? / b.trim().parse::<f32>().ok()?,
+        None => s.parse::<f32>().ok()?,
+    };
+    (r.is_finite() && r > 0.0).then_some(r)
+}
+
+/// The size label and its buttons (desktop pixels).
+#[derive(Clone, Copy, Debug)]
+struct LabelParts {
+    all: Rect,
+    text: Rect,
+    unit: Rect,
+    lock: Rect,
+    corner: Rect,
 }
 
 impl Default for SnipConfig {
@@ -90,6 +157,8 @@ impl Default for SnipConfig {
             show_tips: true,
             magnifier_tips: true,
             no_aux_toggle: false,
+            size_unit: SizeUnit::Px,
+            aspect: None,
         }
     }
 }
@@ -146,6 +215,10 @@ pub enum Effect {
     /// Look up the UI elements at a desktop point (element mode); the
     /// platform answers with `Input::Elements`.
     FindElements(Point),
+    /// Store a setting changed by the size label's buttons.
+    Remember(&'static str, String),
+    /// Ask for the selection's size (px); answered with `Input::SetSize`.
+    EditSize(u32, u32),
     /// Send `Input::Tick` after this many milliseconds (animations, re-checks).
     Wake(u32),
 }
@@ -242,6 +315,8 @@ pub struct Snipper {
     area_index: usize,
     format_index: usize,
     shift_held: bool,
+    /// Radius the corner button turns back on.
+    last_radius: f32,
     /// Chrome drawn by the last render, to repaint what moves.
     shown: Vec<Rect>,
 }
@@ -254,6 +329,7 @@ impl Snipper {
             masked: Image::new(0, 0, Order::Bgra),
             src,
             phase: Phase::Detect,
+            last_radius: if cfg.corner_radius > 0.0 { cfg.corner_radius } else { 8.0 },
             selection: None,
             pointer: Pt::new(-1000.0, -1000.0),
             hover: None,
@@ -542,11 +618,42 @@ impl Snipper {
         Some((r, 12.0 * scale, line_h, key_w))
     }
 
+    /// Whether the size label shows its buttons (a selection is made).
+    fn label_buttons(&self) -> bool {
+        self.selection.is_some() && matches!(self.phase, Phase::Selected | Phase::Moving { .. } | Phase::Resizing { .. })
+    }
+
+    fn label_text_width(&self) -> i32 {
+        let w = if self.cfg.size_unit == SizeUnit::Px { 84.0 } else { 120.0 };
+        (w * self.scale()).round() as i32
+    }
+
+    fn label_parts(&self) -> Option<LabelParts> {
+        if !self.label_buttons() {
+            return None;
+        }
+        let all = self.label_rect()?;
+        let tw = self.label_text_width();
+        let bw = (all.width - tw) / 3;
+        let b = |i: i32| Rect::new(all.x + tw + i * bw, all.y, bw, all.height);
+        Some(LabelParts { all, text: Rect::new(all.x, all.y, tw, all.height), unit: b(0), lock: b(1), corner: b(2) })
+    }
+
+    /// The label's text: the size in the label's unit.
+    fn label_text(&self, h: Rect) -> String {
+        let u = self.cfg.size_unit;
+        let s = self.scale();
+        match u {
+            SizeUnit::Px => format!("{} × {}", h.width, h.height),
+            _ => format!("{} × {} {}", fmt_len(u.of(h.width, s)), fmt_len(u.of(h.height, s)), u.name()),
+        }
+    }
+
     fn label_rect(&self) -> Option<Rect> {
         let h = self.highlight()?;
         let scale = self.scale();
         let lh = (20.0 * scale).round() as i32;
-        let lw = (110.0 * scale).round() as i32;
+        let lw = if self.label_buttons() { self.label_text_width() + 3 * (22.0 * scale).round() as i32 } else { (110.0 * scale).round() as i32 };
         let bw = (self.cfg.border_width * scale).round() as i32;
         let above = h.y - bw - lh - 2;
         let y = if above >= self.bounds().y { above } else { h.y + 2 };
@@ -667,6 +774,7 @@ impl Snipper {
                 }
             }
             Input::Tick(now) => self.on_tick(now, &mut fx),
+            Input::SetSize(w, h) => self.set_size(w, h, &mut fx),
         }
         let mut damage = self.damage(before);
         if self.scene.len() != scene_before || matches!(fx.last(), Some(Effect::Redraw(_))) {
@@ -711,7 +819,11 @@ impl Snipper {
                 self.selection = Some(Rect::new(x, y, orig.width, orig.height));
             }
             Phase::Resizing { handle, orig } => {
-                self.selection = Some(resize(orig, handle, ip).intersect(self.bounds()).unwrap_or(orig));
+                let r = match self.cfg.aspect {
+                    Some(k) => resize_keeping(orig, handle, ip, k),
+                    None => resize(orig, handle, ip),
+                };
+                self.selection = Some(r.intersect(self.bounds()).unwrap_or(orig));
             }
             Phase::Selected => {
                 self.editor.drag(p);
@@ -726,10 +838,16 @@ impl Snipper {
 
     fn drag_rect(&self, a: Pt, b: Pt, square: bool) -> Rect {
         let (mut x1, mut y1) = (b.x, b.y);
-        if square {
-            let s = (b.x - a.x).abs().max((b.y - a.y).abs());
-            x1 = a.x + s * (b.x - a.x).signum();
-            y1 = a.y + s * (b.y - a.y).signum();
+        // Shift draws a square; a locked aspect ratio holds otherwise.
+        if let Some(k) = if square { Some(1.0) } else { self.cfg.aspect } {
+            let (mut w, mut h) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+            if w > h * k {
+                h = w / k;
+            } else {
+                w = h * k;
+            }
+            x1 = a.x + w * (b.x - a.x).signum();
+            y1 = a.y + h * (b.y - a.y).signum();
         }
         let r = Rect::from_points(ipt(a), Point::new(x1.round() as i32, y1.round() as i32));
         Rect::new(r.x, r.y, r.width.max(1), r.height.max(1)).intersect(self.bounds()).unwrap_or(r)
@@ -812,7 +930,55 @@ impl Snipper {
         })
     }
 
+    /// A click on the size label: edit the size, cycle the unit, lock the
+    /// aspect ratio, toggle rounded corners.
+    fn on_label(&mut self, lp: LabelParts, p: Point, fx: &mut Vec<Effect>) {
+        let Some(sel) = self.selection else { return };
+        if lp.text.contains(p) {
+            fx.push(Effect::EditSize(sel.width as u32, sel.height as u32));
+        } else if lp.unit.contains(p) {
+            self.cfg.size_unit = self.cfg.size_unit.next();
+            fx.push(Effect::Remember("Snip/size_unit", self.cfg.size_unit.name().into()));
+        } else if lp.lock.contains(p) {
+            self.cfg.aspect = match self.cfg.aspect {
+                Some(_) => None,
+                None => Some(sel.width.max(1) as f32 / sel.height.max(1) as f32),
+            };
+            let v = if self.cfg.aspect.is_some() { format!("{}:{}", sel.width, sel.height) } else { String::new() };
+            fx.push(Effect::Remember("Snip/aspect_ratio", v));
+        } else if lp.corner.contains(p) {
+            if self.cfg.corner_radius > 0.0 {
+                self.last_radius = self.cfg.corner_radius;
+                self.cfg.corner_radius = 0.0;
+            } else {
+                self.cfg.corner_radius = self.last_radius;
+            }
+            fx.push(Effect::Remember("Snip/corner_radius", format!("{}", self.cfg.corner_radius)));
+        }
+        // The label may grow (unit text); repaint where it is and was.
+        fx.push(Effect::Redraw(lp.all.inflate((40.0 * self.scale()) as i32)));
+    }
+
+    /// `Input::SetSize`: the selection takes the typed size, kept on screen.
+    fn set_size(&mut self, w: u32, h: u32, fx: &mut Vec<Effect>) {
+        let Some(s) = self.selection else { return };
+        let b = self.bounds();
+        let (w, h) = ((w as i32).clamp(1, b.width), (h as i32).clamp(1, b.height));
+        let x = s.x.min(b.right() - w).max(b.x);
+        let y = s.y.min(b.bottom() - h).max(b.y);
+        self.selection = Some(Rect::new(x, y, w, h));
+        if self.cfg.aspect.is_some() {
+            self.cfg.aspect = Some(w as f32 / h as f32);
+            fx.push(Effect::Remember("Snip/aspect_ratio", format!("{w}:{h}")));
+        }
+        self.record_area();
+        fx.push(Effect::Redraw(b));
+    }
+
     fn cursor_at(&self, p: Pt) -> CursorShape {
+        if self.label_parts().is_some_and(|lp| lp.all.contains(ipt(p))) {
+            return CursorShape::Hand;
+        }
         if let Some(tb) = self.toolbar() {
             if tb.rect.contains(ipt(p)) || self.propbar(&tb).is_some_and(|pb| pb.rect.contains(ipt(p))) {
                 return CursorShape::Arrow;
@@ -864,6 +1030,10 @@ impl Snipper {
                 return;
             }
             Button::Left => {}
+        }
+        if let Some(lp) = self.label_parts().filter(|lp| lp.all.contains(ip)) {
+            self.on_label(lp, ip, fx);
+            return;
         }
         // Toolbar and property bar.
         if let Some(tb) = self.toolbar() {
@@ -950,6 +1120,17 @@ impl Snipper {
     }
 
     fn on_wheel(&mut self, _p: Pt, d: f32, _m: Mods, fx: &mut Vec<Effect>) {
+        // The wheel over the corner button sets the radius.
+        if let Some(lp) = self.label_parts().filter(|lp| lp.corner.contains(ipt(self.pointer))) {
+            let r = (self.cfg.corner_radius + d.signum()).clamp(0.0, 200.0);
+            self.cfg.corner_radius = r;
+            if r > 0.0 {
+                self.last_radius = r;
+            }
+            fx.push(Effect::Remember("Snip/corner_radius", format!("{r}")));
+            fx.push(Effect::Redraw(lp.all));
+            return;
+        }
         if self.editor.wheel(d) {
             return;
         }
@@ -1229,10 +1410,26 @@ impl Snipper {
             }
             if let Some(lr) = self.label_rect() {
                 let h = self.highlight().unwrap_or(h);
-                let text = format!("{} × {}", h.width, h.height);
+                let text = self.label_text(h);
+                let parts = self.label_parts();
+                let pointer = ipt(self.pointer);
+                let (locked, rounded, unit) = (self.cfg.aspect.is_some(), self.cfg.corner_radius > 0.0, self.cfg.size_unit);
                 layer(lr, &mut |img, _| {
                     let r = img.bounds();
                     draw_label(img, r, &text, (12.0 * scale).round(), Rgba::WHITE, Rgba::rgba(0, 0, 0, 190), shaper);
+                    if let Some(lp) = parts {
+                        let loc = |b: Rect| Rect::new(b.x - lr.x, b.y - lr.y, b.width, b.height);
+                        if let Some(b) = [lp.unit, lp.lock, lp.corner].into_iter().find(|b| b.contains(pointer)) {
+                            toolbar::with_canvas(img, |pm| {
+                                if let Some(p) = toolbar::rect_path(loc(b)) {
+                                    pm.fill_path(&p, &toolbar::paint(Rgba::rgba(255, 255, 255, 40)), sk::FillRule::Winding, sk::Transform::identity(), None);
+                                }
+                            });
+                        }
+                        draw_text_centered(img, loc(lp.unit), unit.name(), (11.0 * scale).round(), Rgba::rgba(255, 255, 255, 220), shaper);
+                        draw_lock(img, loc(lp.lock), locked, if locked { theme } else { Rgba::rgba(255, 255, 255, 220) }, scale);
+                        draw_corner(img, loc(lp.corner), if rounded { theme } else { Rgba::rgba(255, 255, 255, 220) }, scale);
+                    }
                 });
             }
         }
@@ -1380,6 +1577,45 @@ fn resize(orig: Rect, h: Handle, p: Point) -> Rect {
     Rect::new(r.x, r.y, r.width.max(1), r.height.max(1))
 }
 
+/// Resizing with a locked aspect ratio `k` (width / height): a corner
+/// keeps the opposite corner, an edge keeps the other axis centred.
+fn resize_keeping(orig: Rect, h: Handle, p: Point, k: f32) -> Rect {
+    let (x0, y0, x1, y1) = (orig.x, orig.y, orig.right(), orig.bottom());
+    let fit = |ax: i32, ay: i32| {
+        let (dx, dy) = ((p.x - ax) as f32, (p.y - ay) as f32);
+        let (mut w, mut hh) = (dx.abs(), dy.abs());
+        if w > hh * k {
+            hh = w / k;
+        } else {
+            w = hh * k;
+        }
+        let (bx, by) = (ax + (w * dx.signum()).round() as i32, ay + (hh * dy.signum()).round() as i32);
+        Rect::from_points(Point::new(ax, ay), Point::new(bx, by))
+    };
+    let r = match h {
+        Handle::NW => fit(x1, y1),
+        Handle::NE => fit(x0, y1),
+        Handle::SW => fit(x1, y0),
+        Handle::SE => fit(x0, y0),
+        Handle::N | Handle::S => {
+            let r = resize(orig, h, p);
+            let w = (r.height as f32 * k).round() as i32;
+            Rect::new(orig.x + orig.width / 2 - w / 2, r.y, w, r.height)
+        }
+        Handle::E | Handle::W => {
+            let r = resize(orig, h, p);
+            let hh = (r.width as f32 / k).round() as i32;
+            Rect::new(r.x, orig.y + orig.height / 2 - hh / 2, r.width, hh)
+        }
+    };
+    Rect::new(r.x, r.y, r.width.max(1), r.height.max(1))
+}
+
+/// A length in the label: whole numbers plain, otherwise one decimal.
+fn fmt_len(v: f32) -> String {
+    if (v - v.round()).abs() < 0.05 { format!("{}", v.round() as i64) } else { format!("{v:.1}") }
+}
+
 /// Grows (`by` = 1) or shrinks (`by` = -1) the edge in direction (dx, dy).
 fn grow(s: Rect, dx: i32, dy: i32, by: i32) -> Rect {
     let _ = by;
@@ -1429,6 +1665,75 @@ pub fn blend_text(work: &mut Image, x: i32, y: i32, line_h: i32, text: &str, siz
 }
 
 /// A one-line text label on a background box.
+/// Text centred in `r`.
+fn draw_text_centered(work: &mut Image, r: Rect, text: &str, size: f32, fg: Rgba, shaper: &dyn TextShaper) {
+    let mask = shaper.rasterize_colored(text, &FontSpec { size, ..Default::default() }, fg);
+    let x = r.x + (r.width - mask.width as i32) / 2;
+    let y = r.y + (r.height - mask.height as i32) / 2;
+    blit_mask(work, &mask, x, y, r.right(), fg);
+}
+
+/// A padlock: closed when locked, the shackle lifted otherwise.
+fn draw_lock(work: &mut Image, r: Rect, locked: bool, c: Rgba, scale: f32) {
+    let (cx, cy) = (r.x as f32 + r.width as f32 / 2.0, r.y as f32 + r.height as f32 / 2.0);
+    let u = scale;
+    toolbar::with_canvas(work, |pm| {
+        if let Some(body) = sk::Rect::from_xywh(cx - 4.5 * u, cy - 0.5 * u, 9.0 * u, 6.5 * u) {
+            pm.fill_path(&sk::PathBuilder::from_rect(body), &toolbar::paint(c), sk::FillRule::Winding, sk::Transform::identity(), None);
+        }
+        let lift = if locked { 0.0 } else { 2.0 * u };
+        let mut pb = sk::PathBuilder::new();
+        let (l, rt, top) = (cx - 3.0 * u, cx + 3.0 * u, cy - 6.0 * u - lift);
+        pb.move_to(l, cy - 0.5 * u);
+        pb.line_to(l, top + 3.0 * u);
+        pb.quad_to(l, top, cx, top);
+        pb.quad_to(rt, top, rt, top + 3.0 * u);
+        pb.line_to(rt, if locked { cy - 0.5 * u } else { top + 4.0 * u });
+        if let Some(path) = pb.finish() {
+            pm.stroke_path(&path, &toolbar::paint(c), &sk::Stroke { width: 1.6 * u, ..Default::default() }, sk::Transform::identity(), None);
+        }
+    });
+}
+
+/// A rounded corner.
+fn draw_corner(work: &mut Image, r: Rect, c: Rgba, scale: f32) {
+    let (cx, cy) = (r.x as f32 + r.width as f32 / 2.0, r.y as f32 + r.height as f32 / 2.0);
+    let u = scale;
+    toolbar::with_canvas(work, |pm| {
+        let mut pb = sk::PathBuilder::new();
+        let (x0, y0, x1, y1) = (cx - 5.0 * u, cy - 5.0 * u, cx + 5.0 * u, cy + 5.0 * u);
+        pb.move_to(x0, y1);
+        pb.line_to(x0, y0 + 5.0 * u);
+        pb.quad_to(x0, y0, x0 + 5.0 * u, y0);
+        pb.line_to(x1, y0);
+        if let Some(path) = pb.finish() {
+            pm.stroke_path(&path, &toolbar::paint(c), &sk::Stroke { width: 1.6 * u, ..Default::default() }, sk::Transform::identity(), None);
+        }
+    });
+}
+
+fn blit_mask(work: &mut Image, mask: &sp_paint::text::TextMask, x: i32, y: i32, clip_right: i32, fg: Rgba) {
+    let fgp = sp_image::buffer::premultiply(fg, Order::Bgra);
+    let wb = work.bounds();
+    for my in 0..mask.height as i32 {
+        for mx in 0..mask.width as i32 {
+            let (tx, ty) = (x + mx, y + my);
+            if tx >= clip_right || !wb.contains(Point::new(tx, ty)) {
+                continue;
+            }
+            let cov = u32::from(mask.data[(my as u32 * mask.width + mx as u32) as usize]);
+            if cov == 0 {
+                continue;
+            }
+            let i = (ty as usize * work.width() as usize + tx as usize) * 4;
+            let px = &mut work.data_mut()[i..i + 4];
+            for c in 0..4 {
+                px[c] = ((u32::from(fgp[c]) * cov + u32::from(px[c]) * (255 - cov) + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 pub fn draw_label(work: &mut Image, r: Rect, text: &str, size: f32, fg: Rgba, bg: Rgba, shaper: &dyn TextShaper) {
     toolbar::with_canvas(work, |pm| {
         if let Some(p) = toolbar::rect_path(r) {

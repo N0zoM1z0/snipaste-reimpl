@@ -14,5 +14,5 @@ pub mod toolbar;
 pub use detect::{Region, Regions};
 pub use editor::{Annotator, EditState, ToolStyle};
 pub use input::{Button, Input, Key, Mods};
-pub use snipper::{CursorShape, Effect, Monitor, OutputKind, SnipConfig, SnipSource, Snipper, TextRequest};
+pub use snipper::{CursorShape, Effect, Monitor, OutputKind, SizeUnit, SnipConfig, SnipSource, Snipper, TextRequest, parse_ratio};
 pub use toolbar::{Action, Tool};

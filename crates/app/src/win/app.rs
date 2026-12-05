@@ -40,6 +40,14 @@ pub enum Global {
     SwitchGroup,
     SwitchGroupPrev,
     EmptyGroup,
+    /// A command line (index into the registered lines).
+    Line(u16),
+}
+
+thread_local! {
+    /// Command lines of the registered hotkeys and the programs where
+    /// each does not fire.
+    static HOTKEY_LINES: RefCell<Vec<(String, Vec<String>)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct SnipSession {
@@ -141,7 +149,37 @@ pub fn no_ime(hwnd: HWND) {
 
 pub fn register_hotkeys(app: &mut App) -> Vec<String> {
     let mut failed = Vec::new();
-    if !app.cfg.hotkeys_enabled() {
+    let enabled = app.cfg.hotkeys_enabled();
+    // Command lines: the built-in actions, then the custom commands.
+    let mut lines: Vec<(String, String, Vec<String>)> =
+        crate::config::COMMAND_HOTKEYS.iter().map(|(name, _, line)| (format!("Hotkey/{name}"), line.to_string(), Vec::new())).collect();
+    for i in 1..=crate::config::CUSTOM_COMMANDS {
+        let cmd = app.cfg.settings.string(&format!("Commands/{i}_command"), "");
+        if !cmd.trim().is_empty() {
+            lines.push((format!("Commands/{i}_hotkey"), cmd, exe_list(&app.cfg.settings, &format!("Commands/{i}_blacklist"))));
+        }
+    }
+    let mut registered = Vec::new();
+    let mut id = 100;
+    for (key, line, blacklist) in lines {
+        // Only the hotkey toggle stays while hotkeys are off.
+        if !enabled && line != "toggle-hotkeys" {
+            continue;
+        }
+        for k in app.cfg.settings.hotkeys(&key).unwrap_or_default() {
+            if let Some((m, vk)) = keys::hotkey(k) {
+                if unsafe { RegisterHotKey(app.msg, id, m, vk) }.is_ok() {
+                    app.hotkeys.push((id, Global::Line(registered.len() as u16)));
+                } else {
+                    failed.push(k.to_string());
+                }
+                id += 1;
+            }
+        }
+        registered.push((line, blacklist));
+    }
+    HOTKEY_LINES.with(|l| *l.borrow_mut() = registered);
+    if !enabled {
         return failed;
     }
     let actions = [
@@ -220,6 +258,14 @@ unsafe extern "system" fn msg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 Some(Global::SwitchGroup) => crate::win::groups::switch_next(),
                 Some(Global::SwitchGroupPrev) => crate::win::groups::switch_prev(),
                 Some(Global::EmptyGroup) => crate::win::groups::empty_current(),
+                Some(Global::Line(i)) => {
+                    let entry = HOTKEY_LINES.with(|l| l.borrow().get(i as usize).cloned());
+                    if let Some((line, blacklist)) = entry {
+                        if blacklist.is_empty() || !blacklist.contains(&sp_win::screen::foreground_exe()) {
+                            run_line(&line);
+                        }
+                    }
+                }
                 None => {}
             }
             LRESULT(0)
@@ -314,13 +360,8 @@ fn run_commands() {
         let Some((args, reply)) = next else { break };
         let answer = match sp_cli::parse(&args) {
             Ok(inv) => {
-                match inv.command {
-                    Some(Command::Snip(s)) => start_snip(s),
-                    Some(Command::Exit) => quit(),
-                    Some(Command::Paste(p)) => crate::win::pins::paste_command(p),
-                    Some(Command::ToggleImages) => crate::win::pins::on_global(Global::HideShow),
-                    Some(other) => crate::win::commands::run(other),
-                    None => {}
+                if let Some(c) = inv.command {
+                    execute(c);
                 }
                 "ok".to_string()
             }
@@ -330,11 +371,49 @@ fn run_commands() {
     }
 }
 
+/// Runs one command (forwarded, from a hotkey, a hot corner).
+pub fn execute(c: Command) {
+    match c {
+        Command::Snip(s) => start_snip(s),
+        Command::Exit => quit(),
+        Command::Paste(p) => crate::win::pins::paste_command(p),
+        Command::ToggleImages => crate::win::pins::on_global(Global::HideShow),
+        other => crate::win::commands::run(other),
+    }
+}
+
+/// Runs a command line such as `snip -o pin` (the program name optional).
+pub fn run_line(line: &str) {
+    let args = sp_cli::split_command(line);
+    match sp_cli::parse(&args) {
+        Ok(inv) => {
+            if let Some(c) = inv.command {
+                execute(c);
+            }
+        }
+        Err(e) => crate::log!("command {line:?}: {e}"),
+    }
+}
+
 /// Captures the screen and opens the snipping window (or outputs at once
 /// for `snip --full -o …` and similar).
 pub fn start_snip(args: SnipArgs) {
     if with_app(|a| a.snip.is_some()).unwrap_or(true) {
         return;
+    }
+    if args.area == SnipArea::Custom {
+        // The Custom Snip dialog: position, size and delay.
+        let last = with_app(|a| a.recent_areas.last().copied()).flatten();
+        let init = last.map(|r| format!("{}, {}, {}, {}, 0", r.x, r.y, r.width, r.height)).unwrap_or_else(|| "100, 100, 800, 600, 0".into());
+        let Some((v, _)) = crate::win::dialogs::prompt("Custom Snip", "x, y, width, height, delay (s):", &init, None) else { return };
+        let nums: Vec<f64> = v.split([',', ' ', ';']).filter(|t| !t.trim().is_empty()).filter_map(|t| t.trim().parse().ok()).collect();
+        let [x, y, w, h, ref rest @ ..] = nums[..] else { return };
+        if w < 1.0 || h < 1.0 {
+            return;
+        }
+        let area = SnipArea::Area { x: x as i32, y: y as i32, width: w as i32, height: h as i32 };
+        let delay = rest.first().copied().filter(|d| *d > 0.0).or(args.delay);
+        return start_snip(SnipArgs { area, delay, ..args });
     }
     if let Some(d) = args.delay.filter(|d| *d > 0.0) {
         let msg = with_app(|a| a.msg).unwrap_or_default();
@@ -378,7 +457,13 @@ pub fn exe_list(s: &sp_settings::Settings, key: &str) -> Vec<String> {
 /// [`open_session`] with the snapshot's top-level windows.
 pub fn open_session_with(src: SnipSource, vs: Rect, args: SnipArgs, title: String, started: Instant, windows: Vec<sp_win::screen::WindowInfo>) {
     let origin = Point::new(vs.x, vs.y);
-    let Some((snip_hwnd, cfg)) = with_app(|a| (a.snip_hwnd, a.cfg.snip_config())) else { return };
+    let Some((snip_hwnd, mut cfg)) = with_app(|a| (a.snip_hwnd, a.cfg.snip_config())) else { return };
+    // `snip --size W H --keep_aspect_ratio` locks W:H for this snip.
+    if let (SnipArea::Size { width, height }, true) = (&args.area, args.keep_aspect_ratio) {
+        if *width > 0 && *height > 0 {
+            cfg.aspect = Some(*width as f32 / *height as f32);
+        }
+    }
     let mut snipper = Snipper::new(src, cfg);
     let recent: Vec<Rect> = with_app(|a| a.recent_areas.clone()).unwrap_or_default();
     snipper.set_history_areas(recent.iter().map(|r| Rect::new(r.x - origin.x, r.y - origin.y, r.width, r.height)).collect());
@@ -549,7 +634,7 @@ pub fn finish(kind: OutputKind, with_shadow: bool, from_cli: bool) {
         }
         a.history_pos = None;
     });
-    let img = if with_shadow { output::with_shadow(&img) } else { img };
+    let img = output::decorate(img, with_shadow);
     let ctx = output::Context { title, dpi, origin: Some(Point::new(screen_sel.x, screen_sel.y)) };
     let skip_auto = outputs.as_ref().is_some_and(|o| o.no_auto_save);
     if !skip_auto {
@@ -678,7 +763,33 @@ pub fn dispatch(hwnd: HWND, fx: Vec<Effect>) {
             Effect::Wake(ms) => unsafe {
                 SetTimer(hwnd, TICK_TIMER, ms.max(1), None);
             },
+            Effect::Remember(key, value) => {
+                with_app(|a| {
+                    a.cfg.settings.set_string(key, &value);
+                    let _ = a.cfg.settings.save();
+                });
+            }
+            Effect::EditSize(w, h) => {
+                if let Some((v, _)) = crate::win::dialogs::prompt("Size", "Width × height (px):", &format!("{w} × {h}"), None) {
+                    if let Some((w, h)) = parse_size(&v) {
+                        feed(hwnd, Input::SetSize(w, h));
+                    }
+                }
+                unsafe {
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetFocus(hwnd);
+                }
+            }
         }
+    }
+}
+
+/// `"800 × 600"`, `"800x600"`, `"800, 600"`, `"800 600"` → (800, 600).
+fn parse_size(s: &str) -> Option<(u32, u32)> {
+    let nums: Vec<u32> = s.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).filter_map(|t| t.parse().ok()).collect();
+    match nums[..] {
+        [w, h] if w > 0 && h > 0 => Some((w, h)),
+        _ => None,
     }
 }
 

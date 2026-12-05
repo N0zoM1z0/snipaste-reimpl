@@ -336,3 +336,55 @@ fn rechecks_refine_and_wheel_levels_hold() {
     s.handle(Input::Wheel(p(150.0, 150.0), -1.0, Mods::NONE));
     assert_eq!(render_highlight(&mut s).0, Rect::new(120, 130, 120, 40));
 }
+
+fn click(s: &mut Snipper, x: f32, y: f32) -> Vec<Effect> {
+    let mut fx = s.handle(Input::Move(p(x, y)));
+    fx.extend(s.handle(Input::Down(p(x, y), Button::Left, Mods::NONE)));
+    fx.extend(s.handle(Input::Up(p(x, y), Button::Left, Mods::NONE)));
+    fx
+}
+
+fn remembered(fx: &[Effect], key: &str) -> Option<String> {
+    fx.iter().find_map(|e| match e {
+        Effect::Remember(k, v) if *k == key => Some(v.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn size_label_edits_size_locks_ratio_switches_units_and_corners() {
+    let mut s = snipper();
+    drag(&mut s, p(300.0, 300.0), p(700.0, 500.0), Mods::NONE);
+    assert_eq!(s.selection(), Some(Rect::new(300, 300, 400, 200)));
+    // The label sits above the selection: text 298..382, then unit, lock
+    // and corner buttons, 22 px each, at y 276..296.
+    let fx = click(&mut s, 340.5, 286.5);
+    assert!(fx.iter().any(|e| matches!(e, Effect::EditSize(400, 200))), "{fx:?}");
+    s.handle(Input::SetSize(300, 100));
+    assert_eq!(s.selection(), Some(Rect::new(300, 300, 300, 100)));
+    // Lock the ratio (3:1): resizing and new selections keep it.
+    let fx = click(&mut s, 415.5, 286.5);
+    assert_eq!(remembered(&fx, "Snip/aspect_ratio").as_deref(), Some("300:100"));
+    assert_eq!(s.cfg.aspect, Some(3.0));
+    drag(&mut s, p(600.0, 400.0), p(690.0, 420.0), Mods::NONE);
+    assert_eq!(s.selection(), Some(Rect::new(300, 300, 390, 130)));
+    s.handle(Input::Down(p(50.0, 50.0), Button::Right, Mods::NONE));
+    assert_eq!(s.selection(), None);
+    drag(&mut s, p(100.0, 600.0), p(400.0, 650.0), Mods::NONE);
+    assert_eq!(s.selection(), Some(Rect::new(100, 600, 300, 100)));
+    // Corners: on (8 px), the wheel adjusts; units cycle px → dip.
+    let fx = click(&mut s, 237.5, 586.5);
+    assert_eq!(remembered(&fx, "Snip/corner_radius").as_deref(), Some("8"));
+    let fx = s.handle(Input::Wheel(p(237.5, 586.5), 1.0, Mods::NONE));
+    assert_eq!(remembered(&fx, "Snip/corner_radius").as_deref(), Some("9"));
+    let fx = click(&mut s, 193.5, 586.5);
+    assert_eq!(remembered(&fx, "Snip/size_unit").as_deref(), Some("dip"));
+    assert_eq!(s.cfg.size_unit, SizeUnit::Dip);
+    // Unlock.
+    let fx = click(&mut s, 98.0 + 120.0 + 33.0, 586.5);
+    assert_eq!(remembered(&fx, "Snip/aspect_ratio").as_deref(), Some(""));
+    assert_eq!(s.cfg.aspect, None);
+    assert_eq!(parse_ratio("16:9"), Some(16.0 / 9.0));
+    assert_eq!(parse_ratio("1.5"), Some(1.5));
+    assert_eq!(parse_ratio("x"), None);
+}

@@ -160,11 +160,17 @@ pub fn selftest_prefs(args: &[String]) -> i32 {
             });
             crate::win::prefs::open();
             let hwnd = crate::win::prefs::window().ok_or("no window")?;
-            let img = capture_window(hwnd).ok_or("capture failed")?;
-            let (w, h) = (img.width(), img.height());
-            std::fs::write(&out, sp_image::codec::encode_png(&img, &Default::default()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            // Every tab: `out` for the first, `out` with `-N` for the others.
+            let mut size = (0, 0);
+            for page in 0..crate::win::prefs::page_count() {
+                crate::win::prefs::test_show_page(page);
+                let img = capture_window(hwnd).ok_or("capture failed")?;
+                size = (img.width(), img.height());
+                let path = if page == 0 { out.clone() } else { out.replace(".png", &format!("-{page}.png")) };
+                std::fs::write(&path, sp_image::codec::encode_png(&img, &Default::default()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            }
             let _ = CloseDesktop(desk);
-            Ok(format!("preferences window {w}x{h} saved to {out}"))
+            Ok(format!("preferences window {}x{} ({} tabs) saved to {out}", size.0, size.1, crate::win::prefs::page_count()))
         }
     })
     .join();

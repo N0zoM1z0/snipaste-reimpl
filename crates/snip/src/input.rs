@@ -69,4 +69,6 @@ pub enum Input {
     Elements(Point, Vec<Rect>),
     /// Time passed (milliseconds since any fixed origin); answers `Effect::Wake`.
     Tick(u64),
+    /// A size typed for the selection (px); answers `Effect::EditSize`.
+    SetSize(u32, u32),
 }

@@ -93,6 +93,7 @@ pub fn main(args: Vec<String>) -> i32 {
     }
     app::install(a);
     crate::win::groups::init();
+    crate::win::corners::apply();
     let mut m = MSG::default();
     unsafe {
         while GetMessageW(&mut m, None, 0, 0).as_bool() {

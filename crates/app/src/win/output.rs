@@ -53,6 +53,29 @@ fn desktop() -> String {
     sp_win::dialog::desktop_folder().or_else(|| std::env::var("USERPROFILE").ok().map(|p| format!("{p}\\Desktop"))).unwrap_or_else(|| ".".into())
 }
 
+/// The output options: a border (`Output/border_width` > 0, in
+/// `Output/border_color`; rounded with the image's corners), then the
+/// shadow when asked for (Ctrl+output).
+pub fn decorate(img: Image, with_shadow: bool) -> Image {
+    let (bw, bc, radius) = with_app(|a| {
+        let s = &a.cfg.settings;
+        (s.int("Output/border_width", 0).clamp(0, 100) as u32, s.color("Output/border_color", Rgba::BLACK), s.float("Snip/corner_radius", 0.0) as f32)
+    })
+    .unwrap_or((0, Rgba::BLACK, 0.0));
+    let img = if bw > 0 {
+        let rounded = img.width() > 0 && img.height() > 0 && img.pixel(0, 0).a == 0;
+        let mut out = Image::filled(img.width() + 2 * bw, img.height() + 2 * bw, img.order(), bc);
+        sp_image::composite::blend(&mut out, &img, bw as i32, bw as i32, 255);
+        if rounded && radius > 0.0 {
+            sp_image::transform::round_corners(&mut out, radius + bw as f32);
+        }
+        out
+    } else {
+        img
+    };
+    if with_shadow { self::with_shadow(&img) } else { img }
+}
+
 /// The image with the configured shadow around it.
 pub fn with_shadow(img: &Image) -> Image {
     let (width, color) = with_app(|a| {
@@ -117,7 +140,29 @@ pub fn ask_save_path(owner: windows::Win32::Foundation::HWND, title: &str) -> Op
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let ext = if Format::from_extension(&ext).is_some() { ext } else { "png".into() };
     let name = expand_now(&pattern, title);
-    let path = sp_win::dialog::save_as(owner, &folder.replace('/', "\\"), &name, &ext);
+    // "Disable masking / hide image windows while a file dialog is shown":
+    // the mask and the image windows step aside (tools like Listary can
+    // then reach the dialog); the mask comes back when it is cancelled.
+    let (hide_mask, hide_pins, snip_hwnd) = with_app(|a| (a.cfg.settings.bool("Snip/hidden_on_file_dialog", false), a.cfg.settings.bool("Paste/hidden_on_file_dialog", false), a.snip_hwnd))?;
+    let masked = hide_mask && owner == snip_hwnd;
+    let pins_hidden = hide_pins && !crate::win::pins::hidden();
+    if masked {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(owner, windows::Win32::UI::WindowsAndMessaging::SW_HIDE);
+        }
+    }
+    if pins_hidden {
+        crate::win::pins::set_hidden_pub(true);
+    }
+    let path = sp_win::dialog::save_as(if masked { windows::Win32::Foundation::HWND::default() } else { owner }, &folder.replace('/', "\\"), &name, &ext);
+    if pins_hidden {
+        crate::win::pins::set_hidden_pub(false);
+    }
+    if masked && path.is_none() {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(owner, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
+        }
+    }
     crate::log!("save as: {}", path.as_deref().unwrap_or("cancelled"));
     let p = PathBuf::from(path?);
     with_app(|a| {
@@ -192,6 +237,7 @@ pub fn perform(kind: OutputKind, img: Image, ctx: &Context) {
         OutputKind::Ocr => crate::win::commands::ocr_image(img),
         OutputKind::Barcode => crate::win::commands::barcode_image(img, false),
     }
+    crate::win::sound::after_output(kind);
     auto_save_after(kind, ctx);
 }
 

@@ -19,8 +19,8 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Animated region transitions | Pro | P2 | done (88 ms out-circ, as the reference) |
 | **Selection** | Drag, square, keyboard move/grow/shrink, LMB+WASD, Space-move, Ctrl-centre | | P2 | done |
 | | Ctrl+A active/all screens; history areas (R / Shift+R, loop) | | P2 | done |
-| | Size label with editable size; units px / dip / pt | units: Pro | P2 | partial (label; editing/units open) |
-| | Lock aspect ratio (remembered); rounded corners with radius | Pro | P2 | partial (rounded corners done; ratio lock open) |
+| | Size label with editable size; units px / dip / pt | units: Pro | P2 | done (click the size to type one; unit button) |
+| | Lock aspect ratio (remembered); rounded corners with radius | Pro | P2 | done (lock button on the size label, remembered; corner button, wheel sets the radius) |
 | | Anchors (threshold, border color), mask color, border width, hide 1×1 | | P2 | done |
 | | Selection thumbnail with configurable shortcut | Pro | P2 | open |
 | **Visual aids** | Magnifier (scale, grid, mask/border/anchors, tips) | | P2 | done |
@@ -29,10 +29,10 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | **Snip outputs** | Copy, save (dialog, last folder/extension), quick save, pin, print | | P2 | done (print open) |
 | | Auto save to folder; path variables in save folders | variables: Pro | P2 | done |
 | | Copy image as file (Ctrl+Alt+C, naming pattern) | Pro | P2 | done |
-| | Output with shadow (Ctrl+button) / border; shadow and border options | Pro | P2 | partial (Ctrl+button shadow; border option open) |
+| | Output with shadow (Ctrl+button) / border; shadow and border options | Pro | P2 | done (Ctrl+button shadow; `Output/border_width` border, rounded with the corners) |
 | | Copy as Windows bitmap; alpha removal; PNG metadata (DPI, Software, comment) | metadata switch: Pro | P2 | partial (DIBV5 + PNG; PNG metadata done) |
 | | Configurable Enter / double-click / middle-click actions | | P2 | done (defaults; settings keys open) |
-| | Sounds (copy, quick save), notifications (click reveals file) | | P4 | partial (tray balloons; sounds open) |
+| | Sounds (copy, quick save), notifications (click reveals file) | | P4 | done (tray balloons; built-in or custom sound on copy, quick save, OCR) |
 | | Share button (Windows share panel) | Pro | P4 | open |
 | | `--hold` annotate-then-output | Pro | P2 | done |
 | **History** | Snip records, replay with `,` / `.`, max records, unsaved records, clear | | P2 | done (own format) |
@@ -71,18 +71,18 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | **Recognition** | OCR (Windows OCR, Tesseract, Baidu; macOS Vision later) | Pro | P5 | done (built-in PP-OCR via rten, Windows OCR, Tesseract; Baidu dropped: an offline engine instead) |
 | | QR / barcode scan on screen and from files | Pro | P5 | done (rxing) |
 | **Shell** | Tray icon (colored, theme-adaptive, hidden), tray menu (enhanced with Shift) | | P4 | done (custom icon colors open) |
-| | Global hotkeys for every action + custom commands with blacklists | commands: Pro | P4 | partial (snip, snip+copy, paste, hide/show, click-through) |
-| | Hot corners, super snip (modifier, actions, blacklist, toggle hotkey) | Pro | P4 | open |
+| | Global hotkeys for every action + custom commands with blacklists | commands: Pro | P4 | done (every action of the hotkey list, any command line; six custom commands with program blacklists) |
+| | Hot corners, super snip (modifier, actions, blacklist, toggle hotkey) | Pro | P4 | done (polled only while on; magnifier-on-super-snip open) |
 | | Whiteboard (color, active screen), transparent whiteboard (click-through) | options: Pro | P4 | done (transparent variant open) |
 | | Single instance and CLI forwarding, `--block` | `--block`: Pro | P4 | done |
 | | Every CLI command of [02-command-line.md](reverse-engineering/02-command-line.md) | bold ones: Pro | P1 (parse), P4 | parsing done (`sp-cli`); execution P4 |
 | | Run on startup (incl. elevated), process priority | | P4 | done (process priority open) |
-| | Hide windows while a file dialog is open | Pro | P4 | open |
+| | Hide windows while a file dialog is open | Pro | P4 | done (our Save As: mask and/or image windows) |
 | | Theme color (follow system), interface font, language | follow system: Pro | P4 | partial (theme color, follow the Windows accent color; interface font and language open) |
-| **Settings** | Preferences window (all tabs), Restore Defaults, open/switch config file | | P4 | partial (compact window; full tabs open) |
+| **Settings** | Preferences window (all tabs), Restore Defaults, open/switch config file | | P4 | done (eight tabs, colour and choice fields, Restore defaults, Open config file) |
 | | `config.ini` compatible read/write, Advanced Configs | | P1 | core done (`sp-settings`; real file round-trips byte for byte) |
 | | Naming rules (date/time, window title, environment variables) | | P1 | core done (`pattern::expand`, oracle-verified) |
-| | Custom snip dialog, size/region presets | names/separators: Pro | P2 | open |
+| | Custom snip dialog, size/region presets | names/separators: Pro | P2 | partial (`snip --custom` dialog: position, size, delay; presets open) |
 | | Import of an existing Snipaste profile (config, history, groups) | | P5 | partial (config.ini shared; history/groups import open) |
 | **Not implemented** | Updater, licensing / activation, trial, purchase dialogs, Tencent PC Manager channel, crash reporter, help window (docs are linked instead) | | — | by design |
 
