@@ -33,11 +33,15 @@ pub struct Options {
     pub max_width: f32,
     /// Output limit (pixels per side); larger content is cut.
     pub max_side: u32,
+    /// Device pixels per CSS pixel (the display scale): `px`, `pt` and the
+    /// built-in spacing scale with it, as in a browser. `size`, `margin` and
+    /// `max_width` are device pixels already.
+    pub scale: f32,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { family: String::new(), size: 16.0, color: Rgba::BLACK, background: Rgba::WHITE, margin: 8, max_width: 800.0, max_side: 8192 }
+        Self { family: String::new(), size: 16.0, color: Rgba::BLACK, background: Rgba::WHITE, margin: 8, max_width: 800.0, max_side: 8192, scale: 1.0 }
     }
 }
 
@@ -56,7 +60,8 @@ pub fn render_html(html: &str, opts: &Options, shaper: &dyn TextShaper) -> Image
         align: Align::Left,
         space: Space::Normal,
     };
-    let l = layout::layout(&root, &base, opts.max_width, shaper);
+    let sheet: Vec<style::Rule> = root.attrs.iter().filter(|(n, _)| n == "#style").flat_map(|(_, css)| style::parse_sheet(css)).collect();
+    let l = style::with_scale(opts.scale, || style::with_sheet(sheet, || layout::layout(&root, &base, opts.max_width, shaper)));
     paint(&l, opts, shaper)
 }
 
@@ -158,7 +163,7 @@ fn paint(l: &layout::Layout, opts: &Options, shaper: &dyn TextShaper) -> Image {
                 sp_image::composite::blend(&mut img, &scaled, (x + m).round() as i32, (y + m).round() as i32, 255);
             }
             Cmd::Text { x, y, text, style, width, height } => {
-                let mask = shaper.rasterize(text, &style.font());
+                let mask = shaper.rasterize_colored(text, &style.font(), style.color);
                 let (ox, oy) = ((x + m).round() as i32, (y + m).round() as i32);
                 blend_mask(&mut img, &mask, ox, oy, style.color);
                 let t = (style.size / 14.0).round().max(1.0);

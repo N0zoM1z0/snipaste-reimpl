@@ -377,8 +377,18 @@ fn pin_text_at(text: &str, source: Source, at: Option<Point>) {
     if text.trim().is_empty() {
         return;
     }
-    let img = with_app(|a| crate::textimg::render(text, &a.cfg, &a.shaper)).unwrap_or_else(|| Image::new(1, 1, Order::Bgra));
+    let scale = scale_at(at);
+    let img = with_app(|a| crate::textimg::render(text, &a.cfg, scale, &a.shaper)).unwrap_or_else(|| Image::new(1, 1, Order::Bgra));
     pin_with_source(img, source, at);
+}
+
+/// Display scale where a window will appear (`at`, else the cursor).
+fn scale_at(at: Option<Point>) -> f32 {
+    let mut c = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut c);
+    }
+    sp_win::screen::work_area_at(at.unwrap_or(Point::new(c.x, c.y))).1
 }
 
 /// The text of an HTML fragment (clipboard "HTML Format" included).
@@ -400,7 +410,7 @@ fn pin_html(html: &str, at: Option<Point>) {
     let (area, scale) = sp_win::screen::work_area_at(at.unwrap_or(Point::new(c.x, c.y)));
     let max_width = (900.0 * scale).min(area.width as f32 * 0.8);
     let t = std::time::Instant::now();
-    let Some(img) = with_app(|a| crate::textimg::render_html(html, &a.cfg, max_width, &a.shaper)) else {
+    let Some(img) = with_app(|a| crate::textimg::render_html(html, &a.cfg, scale, max_width, &a.shaper)) else {
         log!("paste: HTML not rendered (application state busy)");
         return;
     };

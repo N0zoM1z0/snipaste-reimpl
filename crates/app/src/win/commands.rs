@@ -154,11 +154,8 @@ fn send_ctrl_v() {
 fn paste_as_image() {
     let owner = with_app(|a| a.msg).unwrap_or_default();
     let img = match sp_win::clipboard::read(owner) {
-        Some(sp_win::clipboard::Content::Text(t)) => with_app(|a| crate::textimg::render(&t, &a.cfg, &a.shaper)),
-        Some(sp_win::clipboard::Content::Html(h)) => {
-            let t = crate::win::pins::html_to_text(&h);
-            with_app(|a| crate::textimg::render(&t, &a.cfg, &a.shaper))
-        }
+        Some(sp_win::clipboard::Content::Text(t)) => with_app(|a| crate::textimg::render(&t, &a.cfg, 1.0, &a.shaper)),
+        Some(sp_win::clipboard::Content::Html(h)) => with_app(|a| crate::textimg::render_html(&h, &a.cfg, 1.0, 900.0, &a.shaper)),
         _ => None,
     };
     if let Some(img) = img {

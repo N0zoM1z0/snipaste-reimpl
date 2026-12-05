@@ -154,7 +154,7 @@ pub fn compute(el: &Element, parent: &TextStyle, base_size: f32) -> (TextStyle, 
         }
         "center" => t.align = Align::Center,
         "td" | "th" => {
-            b.padding = [3.0, 6.0, 3.0, 6.0];
+            b.padding = [px(3.0), px(6.0), px(3.0), px(6.0)];
             t.bold |= el.tag == "th";
         }
         "hr" => b.margin = [em * 0.4, 0.0, em * 0.4, 0.0],
@@ -166,7 +166,7 @@ pub fn compute(el: &Element, parent: &TextStyle, base_size: f32) -> (TextStyle, 
             t.color = c;
         }
         if let Some(f) = el.attr("face") {
-            t.family = first_family(f);
+            t.family = family_list(f);
         }
         if let Some(sz) = el.attr("size").and_then(|s| s.trim().parse::<f32>().ok()) {
             let k = [0.63, 0.82, 1.0, 1.13, 1.5, 2.0, 3.0];
@@ -186,19 +186,30 @@ pub fn compute(el: &Element, parent: &TextStyle, base_size: f32) -> (TextStyle, 
         b.height = Some(h);
     }
     if el.tag == "table" && el.attr("border").is_some_and(|v| v.trim() != "0") {
-        b.border = Some((1.0, Rgba::rgb(160, 160, 160)));
+        b.border = Some((px(1.0).round().max(1.0), Rgba::rgb(160, 160, 160)));
     }
     if el.attr("hidden").is_some() {
         b.hidden = true;
     }
+    // Style rules, least specific first, then the inline style.
+    SHEET.with(|sheet| {
+        let sheet = sheet.borrow();
+        let mut matching: Vec<&Rule> = sheet.iter().filter(|r| r.matches(el)).collect();
+        matching.sort_by_key(|r| r.specificity());
+        for r in matching {
+            apply_css(&r.declarations, &mut t, &mut b, em, base_size);
+        }
+    });
     if let Some(css) = el.attr("style") {
         apply_css(css, &mut t, &mut b, em, base_size);
     }
     (t, b)
 }
 
-fn first_family(s: &str) -> String {
-    s.split(',').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string()
+/// A CSS family list, normalized: names without quotes, comma separated.
+/// The layout picks the first one installed (generic names mapped).
+fn family_list(s: &str) -> String {
+    s.split(',').map(|f| f.trim().trim_matches(|c| c == '"' || c == '\'').trim()).filter(|f| !f.is_empty()).collect::<Vec<_>>().join(",")
 }
 
 fn parse_align(s: &str) -> Option<Align> {
@@ -210,24 +221,133 @@ fn parse_align(s: &str) -> Option<Align> {
     }
 }
 
-/// A CSS length in pixels: px, pt, em, rem (≈ em), % (of `percent_of`), bare numbers as px.
+thread_local! {
+    /// Device pixels per CSS pixel during a layout (display scale).
+    static SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+    /// The document's style rules during a layout.
+    static SHEET: std::cell::RefCell<Vec<Rule>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A style rule with one simple selector: `tag`, `.class`, `tag.class` or `*`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rule {
+    pub tag: Option<String>,
+    pub class: Option<String>,
+    pub declarations: String,
+}
+
+impl Rule {
+    fn specificity(&self) -> u8 {
+        u8::from(self.tag.is_some()) + 2 * u8::from(self.class.is_some())
+    }
+
+    fn matches(&self, el: &Element) -> bool {
+        self.tag.as_ref().is_none_or(|t| *t == el.tag) && self.class.as_ref().is_none_or(|c| el.attr("class").is_some_and(|cl| cl.split_whitespace().any(|x| x.eq_ignore_ascii_case(c))))
+    }
+}
+
+/// Parses style sheets: comments and @-rules skipped, selectors other than
+/// the simple ones ignored.
+pub fn parse_sheet(css: &str) -> Vec<Rule> {
+    // Comments (and the <!-- --> wrapping Word uses) out.
+    let mut text = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(i) = rest.find("/*") {
+        text.push_str(&rest[..i]);
+        rest = rest[i..].find("*/").map_or("", |e| &rest[i + e + 2..]);
+    }
+    text.push_str(rest);
+    let text = text.replace("<!--", " ").replace("-->", " ");
+    let mut rules = Vec::new();
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let Some(open) = text[i..].find('{').map(|k| i + k) else { break };
+        let selector = text[i..open].trim();
+        // The block, with nested braces (@media) skipped as a whole.
+        let mut depth = 0;
+        let mut close = open;
+        for (k, &c) in b[open..].iter().enumerate() {
+            match c {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + k;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if close == open {
+            break;
+        }
+        if !selector.starts_with('@') {
+            let decls = text[open + 1..close].trim().to_string();
+            for sel in selector.split(',').map(str::trim) {
+                if sel.is_empty() || sel.contains(|c: char| c.is_whitespace() || ":>+~[#".contains(c)) {
+                    continue;
+                }
+                let (tag, class) = match sel.split_once('.') {
+                    Some((t, c)) if !c.contains('.') => (t, Some(c.to_string())),
+                    Some(_) => continue,
+                    None => (sel, None),
+                };
+                let tag = match tag {
+                    "" | "*" => None,
+                    t => Some(t.to_ascii_lowercase()),
+                };
+                rules.push(Rule { tag, class, declarations: decls.clone() });
+            }
+        }
+        i = close + 1;
+    }
+    rules
+}
+
+/// Runs `f` with these style rules in effect.
+pub fn with_sheet<R>(rules: Vec<Rule>, f: impl FnOnce() -> R) -> R {
+    let prev = SHEET.with(|s| s.replace(rules));
+    let r = f();
+    SHEET.with(|s| *s.borrow_mut() = prev);
+    r
+}
+
+/// Runs `f` with CSS pixels worth `scale` device pixels (like a browser on
+/// a scaled display): absolute lengths and built-in spacing scale, em and
+/// percentages stay relative.
+pub fn with_scale<R>(scale: f32, f: impl FnOnce() -> R) -> R {
+    let prev = SCALE.with(|s| s.replace(scale.max(0.1)));
+    let r = f();
+    SCALE.with(|s| s.set(prev));
+    r
+}
+
+/// Device pixels for `v` CSS pixels.
+pub fn px(v: f32) -> f32 {
+    v * SCALE.with(|s| s.get())
+}
+
+/// A CSS length in device pixels: px, pt, cm, in (scaled, see [`with_scale`]),
+/// em, rem (≈ em), % (of `percent_of`), bare numbers as px.
 pub fn length(v: &str, em: f32, percent_of: Option<f32>) -> Option<f32> {
     let v = v.trim().to_ascii_lowercase();
     let num = |s: &str| s.trim().parse::<f32>().ok();
     if let Some(n) = v.strip_suffix("px") {
-        num(n)
+        num(n).map(px)
     } else if let Some(n) = v.strip_suffix("pt") {
-        num(n).map(|x| x * 96.0 / 72.0)
+        num(n).map(|x| px(x * 96.0 / 72.0))
     } else if let Some(n) = v.strip_suffix("rem").or_else(|| v.strip_suffix("em")) {
         num(n).map(|x| x * em)
     } else if let Some(n) = v.strip_suffix('%') {
         Some(num(n)? / 100.0 * percent_of?)
     } else if let Some(n) = v.strip_suffix("cm") {
-        num(n).map(|x| x * 96.0 / 2.54)
+        num(n).map(|x| px(x * 96.0 / 2.54))
     } else if let Some(n) = v.strip_suffix("in") {
-        num(n).map(|x| x * 96.0)
+        num(n).map(|x| px(x * 96.0))
     } else {
-        num(&v)
+        num(&v).map(px)
     }
 }
 
@@ -265,13 +385,13 @@ fn apply_css(css: &str, t: &mut TextStyle, b: &mut BoxStyle, em: f32, base: f32)
                     _ => length(value, em, Some(em)),
                 };
                 if let Some(s) = size.filter(|s| *s > 1.0) {
-                    t.size = s.min(200.0);
+                    t.size = s.min(px(200.0));
                 }
             }
             "font-weight" => t.bold = matches!(lower.as_str(), "bold" | "bolder") || lower.parse::<u32>().is_ok_and(|w| w >= 600),
             "font-style" => t.italic = lower.contains("italic") || lower.contains("oblique"),
             "font-family" => {
-                let f = first_family(value);
+                let f = family_list(value);
                 if !f.is_empty() {
                     t.family = f;
                 }
@@ -319,10 +439,10 @@ fn apply_css(css: &str, t: &mut TextStyle, b: &mut BoxStyle, em: f32, base: f32)
                 if lower.contains("none") || lower.split_whitespace().next() == Some("0") {
                     continue;
                 }
-                let w = value.split_whitespace().find_map(|p| length(p, em, None).filter(|_| p.chars().next().is_some_and(|c| c.is_ascii_digit()))).unwrap_or(1.0);
+                let w = value.split_whitespace().find_map(|p| length(p, em, None).filter(|_| p.chars().next().is_some_and(|c| c.is_ascii_digit()))).unwrap_or(px(1.0));
                 let c = value.split_whitespace().find_map(parse_color).unwrap_or(Rgba::rgb(160, 160, 160));
                 if w > 0.0 {
-                    b.border = Some((w.min(10.0), c));
+                    b.border = Some((w.round().clamp(1.0, px(10.0)), c));
                 }
             }
             _ => {}
@@ -463,14 +583,14 @@ mod tests {
         let (t, _) = compute(&first(r#"<a href="u">x</a>"#), &base(), 16.0);
         assert!(t.underline && t.color == Rgba::rgb(5, 99, 193));
         let (t, _) = compute(&first(r#"<font color="red" size="5" face="Arial, sans">x</font>"#), &base(), 16.0);
-        assert_eq!((t.color, t.size, t.family.as_str()), (Rgba::rgb(255, 0, 0), 24.0, "Arial"));
+        assert_eq!((t.color, t.size, t.family.as_str()), (Rgba::rgb(255, 0, 0), 24.0, "Arial,sans"));
         let (t, b) = compute(
             &first(r#"<span style="color:#123456; font-size: 12pt; font-weight: 700; font-style: italic; text-decoration: underline line-through; background: yellow; font-family: 'Segoe UI', sans-serif">x</span>"#),
             &base(),
             16.0,
         );
         assert_eq!((t.color, t.size, t.bold, t.italic, t.underline, t.strike), (Rgba::rgb(0x12, 0x34, 0x56), 16.0, true, true, true, true));
-        assert_eq!((t.background, b.background, t.family.as_str()), (Some(Rgba::rgb(255, 255, 0)), Some(Rgba::rgb(255, 255, 0)), "Segoe UI"));
+        assert_eq!((t.background, b.background, t.family.as_str()), (Some(Rgba::rgb(255, 255, 0)), Some(Rgba::rgb(255, 255, 0)), "Segoe UI,sans-serif"));
         let (_, b) = compute(&first(r#"<div style="display:none; margin: 4px 8px; padding: 2px; border: 2px solid #f00; width: 100px">x</div>"#), &base(), 16.0);
         assert!(b.hidden);
         assert_eq!((b.margin, b.padding, b.border, b.width), ([4.0, 8.0, 4.0, 8.0], [2.0; 4], Some((2.0, Rgba::rgb(255, 0, 0))), Some(100.0)));
@@ -478,5 +598,24 @@ mod tests {
         assert_eq!((t.space, t.family.as_str()), (Space::Pre, "Consolas"));
         let (t, _) = compute(&first(r#"<p align="center" style="font-size: larger">x</p>"#), &base(), 16.0);
         assert_eq!((t.align, t.size), (Align::Center, 19.2));
+    }
+}
+
+#[cfg(test)]
+mod sheet_tests {
+    use super::*;
+
+    #[test]
+    fn simple_rules_apply_in_order() {
+        let css = "<!-- /* Font Definitions */ @font-face {font-family:等线; panose-1:2 1 6 0;} p.MsoNormal, li.MsoNormal {margin:0cm; font-size:10.5pt;} @media print { p { color: red } } .warn {color:#c00} p {margin-bottom: 9px} a:hover {color: blue} div p {color: green} -->";
+        let rules = parse_sheet(css);
+        let sel: Vec<(Option<&str>, Option<&str>)> = rules.iter().map(|r| (r.tag.as_deref(), r.class.as_deref())).collect();
+        assert_eq!(sel, [(Some("p"), Some("MsoNormal")), (Some("li"), Some("MsoNormal")), (None, Some("warn")), (Some("p"), None)]);
+        let doc = crate::dom::parse(r#"<p class="MsoNormal warn">x</p>"#);
+        let crate::dom::Node::Element(p) = &doc.children[0] else { panic!() };
+        let base = TextStyle { family: String::new(), size: 16.0, bold: false, italic: false, underline: false, strike: false, color: Rgba::BLACK, background: None, align: Align::Left, space: Space::Normal };
+        let (t, b) = with_sheet(rules, || compute(p, &base, 16.0));
+        // p (margin-bottom 9px) < .warn (color) < p.MsoNormal (margin 0, 10.5pt).
+        assert_eq!((b.margin, t.size, t.color), ([0.0; 4], 14.0, Rgba::rgb(0xcc, 0, 0)));
     }
 }

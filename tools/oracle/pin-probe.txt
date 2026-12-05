@@ -1,0 +1,2 @@
+paste --plain "hello oracle"
+@sleep 8000

@@ -124,3 +124,51 @@ fn clipboard_html_to_text() {
     let html = "Version:0.9\r\nStartHTML:1\r\n<html><style>p{x}</style><body><!--StartFragment--><div><span style='color:red'>fn</span> main() {</div><div>&nbsp;&nbsp;x &lt; 1 &amp;&amp; y &#62; 2</div><p>a<br>b</p><!--EndFragment--></body></html>";
     assert_eq!(to_plain_text(html), "fn main() {\n  x < 1 && y > 2\na\nb");
 }
+
+/// A box shaper that knows a few installed families.
+struct Fonts;
+
+impl sp_paint::text::TextShaper for Fonts {
+    fn rasterize(&self, text: &str, font: &sp_paint::FontSpec) -> sp_paint::text::TextMask {
+        BoxShaper.rasterize(text, font)
+    }
+    fn measure(&self, text: &str, font: &sp_paint::FontSpec) -> (f32, f32) {
+        BoxShaper.measure(text, font)
+    }
+    fn has_family(&self, family: &str) -> bool {
+        ["Segoe UI", "Consolas", "Cascadia Mono"].iter().any(|f| f.eq_ignore_ascii_case(family))
+    }
+}
+
+fn families(html: &str) -> Vec<(String, String)> {
+    let base = TextStyle { family: String::new(), size: 10.0, bold: false, italic: false, underline: false, strike: false, color: Rgba::BLACK, background: None, align: Align::Left, space: Space::Normal };
+    let l = layout::layout(&dom::parse(html), &base, 600.0, &Fonts);
+    l.cmds.iter().filter_map(|c| if let Cmd::Text { text, style, .. } = c { Some((text.clone(), style.family.clone())) } else { None }).collect()
+}
+
+#[test]
+fn font_lists_resolve_to_installed_families() {
+    // Mac-only names are skipped; generic names map; missing fonts fall through.
+    assert_eq!(families(r#"<p style='font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif'>Hi</p>"#), [("Hi".to_string(), "Segoe UI".to_string())]);
+    assert_eq!(families("<p style='font-family: ui-monospace, Menlo, monospace'>x</p>"), [("x".to_string(), "Consolas".to_string())]);
+    assert_eq!(families("<p style='font-family: ui-serif, Georgia, serif'>x</p>"), [("x".to_string(), "Times New Roman".to_string())]);
+    assert_eq!(families("<p style='font-family: Nope, sans-serif'>x</p>"), [("x".to_string(), String::new())]);
+    // CJK in a family without CJK glyphs uses the default family.
+    assert_eq!(
+        families("<p style='font-family: Cascadia Mono'>ab中文cd</p>"),
+        [("ab".to_string(), "Cascadia Mono".to_string()), ("中文".to_string(), String::new()), ("cd".to_string(), "Cascadia Mono".to_string())]
+    );
+}
+
+#[test]
+fn display_scale_scales_css_lengths() {
+    let html = "<p style='font-size: 10px; margin: 0'>abc</p>";
+    let at = |scale: f32| {
+        let img = render_html(html, &Options { size: 10.0, margin: 0, scale, ..Options::default() }, &BoxShaper);
+        (img.width(), img.height())
+    };
+    let (w1, h1) = at(1.0);
+    let (w2, h2) = at(2.0);
+    assert_eq!((w1, h1), (18, 13), "3 × 6 px, 13 px line");
+    assert_eq!((w2, h2), (36, 26));
+}

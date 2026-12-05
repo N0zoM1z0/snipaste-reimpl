@@ -38,6 +38,8 @@ struct Ctx<'a> {
     shaper: &'a dyn TextShaper,
     base_size: f32,
     measures: RefCell<HashMap<MeasureKey, (f32, f32)>>,
+    /// Family list → the family used.
+    families: RefCell<HashMap<String, String>>,
     /// Emit commands (false: a measuring pass).
     emit: bool,
     cmds: Vec<Cmd>,
@@ -56,6 +58,40 @@ impl Ctx<'_> {
         m
     }
 
+    /// The first installed family of a CSS list; generic names map to
+    /// Windows' usual faces ("" = the shaper's default).
+    fn family(&self, list: &str) -> String {
+        if let Some(f) = self.families.borrow().get(list) {
+            return f.clone();
+        }
+        let mut chosen = String::new();
+        for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            let generic = match name.to_ascii_lowercase().as_str() {
+                // Names a browser on Windows does not know: skipped.
+                "-apple-system" | "blinkmacsystemfont" | "ui-serif" | "ui-sans-serif" | "ui-monospace" | "ui-rounded" => continue,
+                "sans-serif" | "system-ui" | "cursive" | "fantasy" | "emoji" | "math" => Some(""),
+                "serif" => Some("Times New Roman"),
+                "monospace" => Some("Consolas"),
+                _ => None,
+            };
+            if let Some(g) = generic {
+                chosen = g.to_string();
+                break;
+            }
+            if self.shaper.has_family(name) {
+                chosen = name.to_string();
+                break;
+            }
+        }
+        self.families.borrow_mut().insert(list.to_string(), chosen.clone());
+        chosen
+    }
+
+    /// The style with its family list resolved.
+    fn resolved(&self, st: &TextStyle) -> TextStyle {
+        TextStyle { family: self.family(&st.family), ..st.clone() }
+    }
+
     fn push(&mut self, c: Cmd) {
         if self.emit {
             self.cmds.push(c);
@@ -66,7 +102,7 @@ impl Ctx<'_> {
 /// Lays out a parsed document at most `max_width` wide; narrower when the
 /// content is (shrink to fit).
 pub fn layout(root: &Element, base: &TextStyle, max_width: f32, shaper: &dyn TextShaper) -> Layout {
-    let mut ctx = Ctx { shaper, base_size: base.size, measures: RefCell::new(HashMap::new()), emit: false, cmds: Vec::new(), right: 0.0 };
+    let mut ctx = Ctx { shaper, base_size: base.size, measures: RefCell::new(HashMap::new()), families: RefCell::new(HashMap::new()), emit: false, cmds: Vec::new(), right: 0.0 };
     let max_width = max_width.max(base.size * 4.0);
     block_children(&mut ctx, &root.children, base, 0.0, 0.0, max_width, &mut ListState::None);
     let width = ctx.right.clamp(1.0, max_width).ceil();
@@ -140,10 +176,12 @@ fn block(ctx: &mut Ctx, e: &Element, parent: &TextStyle, x: f32, y: f32, width: 
     let inner_w = bx.width.map_or(width - bl - br, |w| w.min(width - bl - br)).max(1.0);
     let cy = y + top + bx.padding[0];
     let bg_index = ctx.cmds.len();
+    // The content's extent, then this box's right padding and margin.
+    let right_before = std::mem::replace(&mut ctx.right, 0.0);
     let (content_h, baseline) = match e.tag.as_str() {
         "hr" => {
             let color = Rgba::rgb(190, 190, 190);
-            ctx.push(Cmd::Fill { x: inner_x, y: cy, w: inner_w, h: 1.0, color });
+            ctx.push(Cmd::Fill { x: inner_x, y: cy, w: inner_w, h: style::px(1.0).round().max(1.0), color });
             ctx.right = ctx.right.max(x + width.min(st.size * 10.0));
             (1.0, None)
         }
@@ -164,22 +202,31 @@ fn block(ctx: &mut Ctx, e: &Element, parent: &TextStyle, x: f32, y: f32, width: 
                 ListState::None => None,
             };
             if let Some(m) = marker {
+                let st = ctx.resolved(&st);
                 let (mw, mh) = ctx.measure(&m, &st);
                 let line_top = base.map_or(cy, |b| b - mh * ASCENT);
                 ctx.push(Cmd::Text { x: inner_x - mw - st.size * 0.4, y: line_top, text: m, style: st.clone(), width: mw, height: mh });
                 if h == 0.0 {
-                    return (mh, Some(cy + mh * ASCENT), 0.0);
+                    // An empty item still shows its marker.
+                    (mh, Some(cy + mh * ASCENT))
+                } else {
+                    (h, base)
                 }
+            } else {
+                (h, base)
             }
-            (h, base)
         }
         "blockquote" => {
             let (h, base) = block_children(ctx, &e.children, &st, inner_x, cy, inner_w, &mut ListState::None);
-            ctx.push(Cmd::Fill { x: x + bx.margin[3], y: cy, w: 3.0, h, color: Rgba::rgb(200, 200, 200) });
+            ctx.push(Cmd::Fill { x: x + bx.margin[3], y: cy, w: style::px(3.0).round(), h, color: Rgba::rgb(200, 200, 200) });
             (h, base)
         }
         _ => block_children(ctx, &e.children, &st, inner_x, cy, inner_w, &mut ListState::None),
     };
+    let inner_right = std::mem::replace(&mut ctx.right, right_before);
+    if inner_right > 0.0 {
+        ctx.right = ctx.right.max(inner_right + br);
+    }
     let content_h = bx.height.map_or(content_h, |h| h.max(content_h));
     let box_h = content_h + bx.padding[0] + bx.padding[2];
     let box_x = x + bx.margin[3];
@@ -316,17 +363,18 @@ fn collect_inline(ctx: &Ctx, n: &Node, st: &TextStyle, out: &mut Vec<Item>) {
                 Space::Pre => t.replace("\r\n", "\n").replace('\t', "    "),
                 _ => collapse(t),
             };
+            let st = ctx.resolved(st);
             if st.space == Space::Pre {
                 for (i, line) in t.split('\n').enumerate() {
                     if i > 0 {
                         out.push(Item::Break);
                     }
                     if !line.is_empty() {
-                        out.push(Item::Text(line.to_string(), st.clone()));
+                        push_text(out, line, &st);
                     }
                 }
             } else if !t.is_empty() {
-                out.push(Item::Text(t, st.clone()));
+                push_text(out, &t, &st);
             }
         }
         Node::Element(e) => {
@@ -338,7 +386,8 @@ fn collect_inline(ctx: &Ctx, n: &Node, st: &TextStyle, out: &mut Vec<Item>) {
                 "br" => out.push(Item::Break),
                 "img" => {
                     if let Some(img) = e.attr("src").and_then(data_image) {
-                        let (nw, nh) = (img.width() as f32, img.height() as f32);
+                        // Image pixels are CSS pixels.
+                        let (nw, nh) = (style::px(img.width() as f32), style::px(img.height() as f32));
                         let (w, h) = match (cbx.width, cbx.height) {
                             (Some(w), Some(h)) => (w, h),
                             (Some(w), None) => (w, nh * w / nw.max(1.0)),
@@ -359,6 +408,38 @@ fn collect_inline(ctx: &Ctx, n: &Node, st: &TextStyle, out: &mut Vec<Item>) {
                 }
             }
         }
+    }
+}
+
+/// Families with CJK glyphs (lower-case fragments).
+const CJK_FAMILIES: &[&str] = &[
+    "yahei", "simsun", "simhei", "dengxian", "等线", "宋体", "黑体", "雅黑", "kaiti", "楷体", "fangsong", "仿宋", "jhenghei", "mingliu", "gothic", "mincho", "meiryo",
+    "malgun", "gulim", "batang", "dotum", "cjk", "source han", "思源", "sarasa", "更纱", "lxgw", "霞鹜", "harmonyos", "pingfang", "hiragino", "noto sans sc", "noto sans tc",
+    "noto serif sc", "wenquanyi", "文泉驿",
+];
+
+/// Text in a resolved style; with a family lacking CJK glyphs the CJK runs
+/// use the default family (Microsoft YaHei UI on Windows), as browsers fall
+/// back per character, instead of the system's font linking.
+fn push_text(out: &mut Vec<Item>, text: &str, st: &TextStyle) {
+    let f = st.family.to_lowercase();
+    if f.is_empty() || CJK_FAMILIES.iter().any(|k| f.contains(k)) || !text.chars().any(is_cjk) {
+        out.push(Item::Text(text.to_string(), st.clone()));
+        return;
+    }
+    let cjk_style = TextStyle { family: String::new(), ..st.clone() };
+    let mut run = String::new();
+    let mut run_cjk = false;
+    for c in text.chars() {
+        let k = is_cjk(c);
+        if k != run_cjk && !run.is_empty() {
+            out.push(Item::Text(std::mem::take(&mut run), if run_cjk { cjk_style.clone() } else { st.clone() }));
+        }
+        run_cjk = k;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        out.push(Item::Text(run, if run_cjk { cjk_style } else { st.clone() }));
     }
 }
 

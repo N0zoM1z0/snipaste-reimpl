@@ -285,7 +285,7 @@ fn draw_vector(pm: &mut sk::PixmapMut<'_>, item: &Item, ts: sk::Transform, order
             }
         }
         ItemKind::Text { text, origin: at, style } => {
-            let mask = ctx.shaper.rasterize(text, &style.font);
+            let mask = ctx.shaper.rasterize_colored(text, &style.font, style.color);
             if let Some(pix) = text_pixmap(&mask, style, order) {
                 let t = ts.pre_translate(at.x - TEXT_PAD as f32, at.y - TEXT_PAD as f32);
                 pm.draw_pixmap(0, 0, pix.as_ref(), &sk::PixmapPaint::default(), t, None);
@@ -296,7 +296,7 @@ fn draw_vector(pm: &mut sk::PixmapMut<'_>, item: &Item, ts: sk::Transform, order
                 pm.fill_path(&p, &paint(*c, order), sk::FillRule::Winding, ts, None);
             }
             let font = crate::item::FontSpec { size: radius * 1.2, bold: true, ..Default::default() };
-            let mask = ctx.shaper.rasterize(&value.to_string(), &font);
+            let mask = ctx.shaper.rasterize_colored(&value.to_string(), &font, *text_color);
             let style = TextStyle { font, color: *text_color, outline: None, background: None, shadow: false };
             if let Some(pix) = text_pixmap(&mask, &style, order) {
                 let t = ts.pre_translate(center.x - pix.width() as f32 / 2.0, center.y - pix.height() as f32 / 2.0);

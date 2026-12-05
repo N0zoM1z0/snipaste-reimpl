@@ -1393,7 +1393,7 @@ fn to_rect(b: Box2) -> Rect {
 /// Text at (x, y) vertically centred in a line of `line_h`, without background.
 #[allow(clippy::too_many_arguments)]
 pub fn blend_text(work: &mut Image, x: i32, y: i32, line_h: i32, text: &str, size: f32, fg: Rgba, shaper: &dyn TextShaper) {
-    let mask = shaper.rasterize(text, &FontSpec { size, ..Default::default() });
+    let mask = shaper.rasterize_colored(text, &FontSpec { size, ..Default::default() }, fg);
     let y = y + (line_h - mask.height as i32) / 2;
     let fgp = sp_image::buffer::premultiply(fg, Order::Bgra);
     let wb = work.bounds();
@@ -1423,7 +1423,7 @@ pub fn draw_label(work: &mut Image, r: Rect, text: &str, size: f32, fg: Rgba, bg
             pm.fill_path(&p, &toolbar::paint(bg), sk::FillRule::Winding, sk::Transform::identity(), None);
         }
     });
-    let mask = shaper.rasterize(text, &FontSpec { size, ..Default::default() });
+    let mask = shaper.rasterize_colored(text, &FontSpec { size, ..Default::default() }, fg);
     let x = r.x + 6;
     let y = r.y + (r.height - mask.height as i32) / 2;
     let fgp = sp_image::buffer::premultiply(fg, Order::Bgra);

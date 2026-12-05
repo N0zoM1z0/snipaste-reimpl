@@ -9,9 +9,9 @@ use std::mem::size_of;
 
 use sp_paint::FontSpec;
 use sp_paint::text::{TextMask, TextShaper};
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
-    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW,
     DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CALCRECT, DT_EXPANDTABS, DT_NOPREFIX, DeleteDC, DeleteObject, DrawTextW, FW_BOLD,
     FW_NORMAL, GetDC, HBITMAP, HDC, HFONT, HGDIOBJ, OUT_TT_PRECIS, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -24,14 +24,16 @@ struct Cache {
     original_bitmap: Option<HGDIOBJ>,
 }
 
-/// Text, family, size bits, bold, italic.
-type MaskKey = (String, String, u32, bool, bool);
+/// Text, family, size bits, bold, italic, light text.
+type MaskKey = (String, String, u32, bool, bool, bool);
 
 pub struct GdiShaper {
     pub default_family: String,
     cache: RefCell<Option<Cache>>,
     /// Recently rasterized short strings (tips, labels), newest last.
     masks: RefCell<Vec<(MaskKey, TextMask)>>,
+    /// Installed font families (lower-case), listed on first use.
+    families: std::cell::OnceCell<std::collections::HashSet<String>>,
 }
 
 /// Strings longer than this are not kept (text windows, long labels).
@@ -51,7 +53,7 @@ fn new_cache() -> Cache {
 
 impl Default for GdiShaper {
     fn default() -> Self {
-        Self { default_family: "Microsoft YaHei UI".into(), cache: RefCell::new(None), masks: RefCell::new(Vec::new()) }
+        Self { default_family: "Microsoft YaHei UI".into(), cache: RefCell::new(None), masks: RefCell::new(Vec::new()), families: std::cell::OnceCell::new() }
     }
 }
 
@@ -89,14 +91,41 @@ fn create_font(family: &str, font: &FontSpec) -> HFONT {
             DEFAULT_CHARSET.0 as u32,
             OUT_TT_PRECIS.0 as u32,
             CLIP_DEFAULT_PRECIS.0 as u32,
-            ANTIALIASED_QUALITY.0 as u32,
+            // ClearType: its three subpixel samples are averaged into a
+            // smoother coverage than GDI's grayscale antialiasing.
+            5, // CLEARTYPE_QUALITY
             DEFAULT_PITCH.0 as u32,
             PCWSTR(fam.as_ptr()),
         )
     }
 }
 
+/// Names of the installed font families, lower-case.
+fn installed_families() -> std::collections::HashSet<String> {
+    use windows::Win32::Graphics::Gdi::{EnumFontFamiliesExW, LOGFONTW, TEXTMETRICW};
+    unsafe extern "system" fn cb(lf: *const LOGFONTW, _: *const TEXTMETRICW, _: u32, data: LPARAM) -> i32 {
+        let set = unsafe { &mut *(data.0 as *mut std::collections::HashSet<String>) };
+        let face = unsafe { &(*lf).lfFaceName };
+        let end = face.iter().position(|&c| c == 0).unwrap_or(face.len());
+        let name = String::from_utf16_lossy(&face[..end]);
+        set.insert(name.trim_start_matches('@').to_lowercase());
+        1
+    }
+    let mut set = std::collections::HashSet::new();
+    unsafe {
+        let dc = GetDC(HWND::default());
+        let lf = LOGFONTW { lfCharSet: DEFAULT_CHARSET, ..Default::default() };
+        EnumFontFamiliesExW(dc, &lf, Some(cb), LPARAM(&mut set as *mut _ as isize), 0);
+        ReleaseDC(HWND::default(), dc);
+    }
+    set
+}
+
 impl TextShaper for GdiShaper {
+    fn has_family(&self, family: &str) -> bool {
+        self.families.get_or_init(installed_families).contains(&family.to_lowercase())
+    }
+
     /// The text's advance box (no overhang padding), without drawing.
     fn measure(&self, text: &str, font: &FontSpec) -> (f32, f32) {
         let mut wtext: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().collect();
@@ -117,10 +146,23 @@ impl TextShaper for GdiShaper {
     }
 
     fn rasterize(&self, text: &str, font: &FontSpec) -> TextMask {
+        self.rasterize_polarity(text, font, false)
+    }
+
+    fn rasterize_colored(&self, text: &str, font: &FontSpec, color: sp_core::Rgba) -> TextMask {
+        let luma = 0.299 * f32::from(color.r) + 0.587 * f32::from(color.g) + 0.114 * f32::from(color.b);
+        self.rasterize_polarity(text, font, luma > 140.0)
+    }
+}
+
+impl GdiShaper {
+    /// Coverage for dark text on a light background, or (`light`) light
+    /// text on a dark one: GDI tunes its glyph rendering to the polarity.
+    fn rasterize_polarity(&self, text: &str, font: &FontSpec, light: bool) -> TextMask {
         if text.len() > MASK_CACHE_MAX_TEXT {
-            return self.rasterize_uncached(text, font);
+            return self.rasterize_uncached(text, font, light);
         }
-        let key = (text.to_string(), font.family.clone(), font.size.to_bits(), font.bold, font.italic);
+        let key = (text.to_string(), font.family.clone(), font.size.to_bits(), font.bold, font.italic, light);
         {
             let mut masks = self.masks.borrow_mut();
             if let Some(i) = masks.iter().position(|(k, _)| *k == key) {
@@ -130,7 +172,7 @@ impl TextShaper for GdiShaper {
                 return mask;
             }
         }
-        let mask = self.rasterize_uncached(text, font);
+        let mask = self.rasterize_uncached(text, font, light);
         let mut masks = self.masks.borrow_mut();
         if masks.len() >= MASK_CACHE_ENTRIES {
             masks.remove(0);
@@ -141,7 +183,7 @@ impl TextShaper for GdiShaper {
 }
 
 impl GdiShaper {
-    fn rasterize_uncached(&self, text: &str, font: &FontSpec) -> TextMask {
+    fn rasterize_uncached(&self, text: &str, font: &FontSpec, light: bool) -> TextMask {
         let mut wtext: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().collect();
         if wtext.is_empty() {
             return TextMask { width: 0, height: 0, data: Vec::new() };
@@ -184,10 +226,12 @@ impl GdiShaper {
                 }
             }
             let (_, bits, dw, _) = cache.dib.unwrap();
-            // Clear the area, draw, read the green channel.
+            // Clear the area, draw, average the subpixel samples.
+            let (paper, ink) = if light { (0u8, 0x00FF_FFFF) } else { (0xFF, 0) };
             for y in 0..h {
-                std::ptr::write_bytes(bits.add((y * dw * 4) as usize), 0, (w * 4) as usize);
+                std::ptr::write_bytes(bits.add((y * dw * 4) as usize), paper, (w * 4) as usize);
             }
+            SetTextColor(cache.dc, COLORREF(ink));
             // Drawn at the left edge: the mask's origin is the text's origin
             // (the 2 extra columns on the right take overhangs).
             let mut rr = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
@@ -197,7 +241,8 @@ impl GdiShaper {
             for y in 0..h {
                 let row = std::slice::from_raw_parts(bits.add((y * dw * 4) as usize), (w * 4) as usize);
                 for (d, p) in data[(y * w) as usize..((y + 1) * w) as usize].iter_mut().zip(row.chunks_exact(4)) {
-                    *d = p[1];
+                    let avg = ((u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) + 1) / 3) as u8;
+                    *d = if light { avg } else { 255 - avg };
                 }
             }
             TextMask { width: w, height: h, data }

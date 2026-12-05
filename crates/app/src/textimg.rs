@@ -16,33 +16,36 @@ pub struct TextLook {
     pub margin: u32,
 }
 
-pub fn look(cfg: &Config) -> TextLook {
+/// The look at display scale `scale` (device pixels per logical pixel):
+/// sizes from the settings are logical (points at 96 DPI).
+pub fn look(cfg: &Config, scale: f32) -> TextLook {
     let s = &cfg.settings;
     let fg = s.color("Paste/text_color", Rgba::BLACK);
     let bg = s.color("Paste/text_backgroud_color", Rgba::WHITE);
-    let margin = s.int("Paste/text_margin", 8).clamp(0, 200) as u32;
+    let margin = (s.int("Paste/text_margin", 8).clamp(0, 200) as f32 * scale).round() as u32;
     let family = s.string("Paste/text_font", "");
     // QFont::toString(): "Family,pointSize,…"; take family and size.
     let mut parts = family.split(',');
     let fam = parts.next().unwrap_or("").to_string();
-    let size = parts.next().and_then(|p| p.parse::<f32>().ok()).map_or(16.0, |pt| pt * 96.0 / 72.0);
+    // Default 10.5 pt (14 px at 96 DPI).
+    let size = parts.next().and_then(|p| p.parse::<f32>().ok()).map_or(14.0, |pt| pt * 96.0 / 72.0) * scale;
     TextLook { font: FontSpec { family: fam, size, ..Default::default() }, fg, bg, margin }
 }
 
-pub fn render(text: &str, cfg: &Config, shaper: &dyn TextShaper) -> Image {
-    let l = look(cfg);
+pub fn render(text: &str, cfg: &Config, scale: f32, shaper: &dyn TextShaper) -> Image {
+    let l = look(cfg, scale);
     render_with(text, &l.font, l.fg, l.bg, l.margin, shaper)
 }
 
-/// HTML as rich text, wrapped at `max_width` pixels.
-pub fn render_html(html: &str, cfg: &Config, max_width: f32, shaper: &dyn TextShaper) -> Image {
-    let l = look(cfg);
-    let opts = sp_text::Options { family: l.font.family, size: l.font.size, color: l.fg, background: l.bg, margin: l.margin, max_width, max_side: 8192 };
+/// HTML as rich text, wrapped at `max_width` device pixels.
+pub fn render_html(html: &str, cfg: &Config, scale: f32, max_width: f32, shaper: &dyn TextShaper) -> Image {
+    let l = look(cfg, scale);
+    let opts = sp_text::Options { family: l.font.family, size: l.font.size, color: l.fg, background: l.bg, margin: l.margin, max_width, max_side: 8192, scale };
     sp_text::render_html(html, &opts, shaper)
 }
 
 pub fn render_with(text: &str, font: &FontSpec, fg: Rgba, bg: Rgba, margin: u32, shaper: &dyn TextShaper) -> Image {
-    let mask = shaper.rasterize(text, font);
+    let mask = shaper.rasterize_colored(text, font, fg);
     let (w, h) = (mask.width + 2 * margin, mask.height + 2 * margin);
     let mut img = Image::filled(w.max(1), h.max(1), Order::Bgra, bg);
     let fgp = sp_image::buffer::premultiply(fg, Order::Bgra);

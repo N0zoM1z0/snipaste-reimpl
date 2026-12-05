@@ -46,12 +46,27 @@ fn implied_end(open: &str, incoming: &str) -> bool {
 
 /// Parses a document or fragment into a root element (tag `#root`).
 pub fn parse(html: &str) -> Element {
-    // The clipboard's "HTML Format" carries a header; keep the fragment.
+    // The clipboard's "HTML Format" carries a header; keep the fragment,
+    // and the document's style sheets.
+    let full = html;
     let html = match (html.find("<!--StartFragment-->"), html.find("<!--EndFragment-->")) {
         (Some(a), Some(b)) if b > a => &html[a + 20..b],
         _ => html,
     };
-    let mut stack: Vec<Element> = vec![Element { tag: "#root".into(), ..Default::default() }];
+    let mut sheets = Vec::new();
+    if html.len() != full.len() {
+        let lower = full.to_ascii_lowercase();
+        let mut at = 0;
+        while let Some(k) = lower[at..].find("<style") {
+            let open = at + k;
+            let Some(gt) = lower[open..].find('>') else { break };
+            let body = open + gt + 1;
+            let end = lower[body..].find("</style").map_or(full.len(), |e| body + e);
+            sheets.push(("#style".to_string(), full[body..end].to_string()));
+            at = end;
+        }
+    }
+    let mut stack: Vec<Element> = vec![Element { tag: "#root".into(), attrs: sheets, ..Default::default() }];
     let bytes = html.as_bytes();
     let mut i = 0;
     let mut text_start = 0;
@@ -111,16 +126,14 @@ pub fn parse(html: &str) -> Element {
             continue;
         }
         if SKIP.contains(&name.as_str()) {
-            // Skip to the matching end tag.
+            // Skip to the matching end tag; style sheets are kept on the root.
             let close = format!("</{name}");
             let lower = html[i..].to_ascii_lowercase();
-            match lower.find(&close) {
-                Some(k) => {
-                    let after = i + k;
-                    i = after + html[after..].find('>').map_or(html.len() - after, |e| e + 1);
-                }
-                None => i = html.len(),
+            let end = lower.find(&close).map_or(html.len(), |k| i + k);
+            if name == "style" {
+                stack[0].attrs.push(("#style".into(), html[i..end].to_string()));
             }
+            i = if end < html.len() { end + html[end..].find('>').map_or(html.len() - end, |e| e + 1) } else { html.len() };
             text_start = i;
             continue;
         }

@@ -15,6 +15,20 @@ pub trait TextShaper {
     /// Lays out `text` (lines separated by `\n`) and rasterizes it.
     fn rasterize(&self, text: &str, font: &FontSpec) -> TextMask;
 
+    /// [`TextShaper::rasterize`] for text drawn in `color`: shapers may
+    /// tune the coverage to the text's polarity (dark on light or light
+    /// on dark).
+    fn rasterize_colored(&self, text: &str, font: &FontSpec, color: sp_core::Rgba) -> TextMask {
+        let _ = color;
+        self.rasterize(text, font)
+    }
+
+    /// Whether a font family is installed (font fallback in rich text).
+    fn has_family(&self, family: &str) -> bool {
+        let _ = family;
+        true
+    }
+
     /// The size [`TextShaper::rasterize`] would produce (layout).
     fn measure(&self, text: &str, font: &FontSpec) -> (f32, f32) {
         let m = self.rasterize(text, font);
