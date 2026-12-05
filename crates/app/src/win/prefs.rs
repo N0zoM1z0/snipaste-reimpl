@@ -83,8 +83,11 @@ const FIELDS: &[(&str, &[Field])] = &[
     ),
 ];
 
+/// The open window and its controls with the fields they edit.
+type Open = Option<(HWND, Vec<(HWND, &'static Field)>)>;
+
 thread_local! {
-    static OPEN: RefCell<Option<(HWND, Vec<(HWND, &'static Field)>)>> = const { RefCell::new(None) };
+    static OPEN: RefCell<Open> = const { RefCell::new(None) };
 }
 
 const ID_OK: usize = 1;
@@ -244,7 +247,7 @@ pub fn open() {
                     }
                     Kind::Text | Kind::Number => {
                         mk(w!("STATIC"), f.label, WINDOW_STYLE(0), x + s(8), y + s(3), label_w, s(18), 0);
-                        let style = WINDOW_STYLE(ES_AUTOHSCROLL as u32) | if matches!(f.kind, Kind::Number) { WINDOW_STYLE(0) } else { WINDOW_STYLE(0) };
+                        let style = WINDOW_STYLE(ES_AUTOHSCROLL as u32);
                         mk(w!("EDIT"), &value, style, x + s(8) + label_w, y, col_w - label_w - s(28), s(22), id)
                     }
                     Kind::Hotkey => {
