@@ -4,7 +4,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FILEMUSTEXIST, FOS_OVERWRITEPROMPT, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
+    FOS_FILEMUSTEXIST, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
     SIGDN_FILESYSPATH,
 };
 use windows::core::{HSTRING, PCWSTR};
@@ -72,6 +72,23 @@ pub fn open_file(owner: HWND, kind: (&str, &str)) -> Option<String> {
         let _ = dlg.SetFileTypes(&specs);
         if let Ok(opts) = dlg.GetOptions() {
             let _ = dlg.SetOptions(opts | FOS_FILEMUSTEXIST);
+        }
+        dlg.Show(owner).ok()?;
+        result_path(&dlg.GetResult().ok()?)
+    }
+}
+
+/// Asks for a folder, starting in `folder`.
+pub fn pick_folder(owner: HWND, folder: &str) -> Option<String> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        if let Ok(opts) = dlg.GetOptions() {
+            let _ = dlg.SetOptions(opts | FOS_PICKFOLDERS);
+        }
+        if !folder.is_empty() {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None) {
+                let _ = dlg.SetFolder(&item);
+            }
         }
         dlg.Show(owner).ok()?;
         result_path(&dlg.GetResult().ok()?)

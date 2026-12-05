@@ -44,6 +44,15 @@ save, and ✓ to finish; annotations are drawn in image pixels and follow
 zooming and rotation. Esc puts the tool down, a second Esc finishes.
 Animated GIF, APNG and WebP files play; the window menu pauses them,
 steps frames and sets the speed.
+Dragging a window snaps its edges to the screen's and to other windows'
+(`Paste/magnetic_attach_threshold`, Alt drags freely). Image files dropped
+on a window replace its image (Shift: new windows). Ctrl+click selects
+several windows (Ctrl+A all of them): keys, the wheel, the menu and
+dragging act on all, Esc closes them together, and the menu exports them
+to a folder. The menu also crops (drag the grips, Enter applies), sets
+the background (checkerboards, any colour), hides the annotations or the
+other windows for now, extracts text, copies the source file's path and
+opens Preferences (also Ctrl+Shift+P).
 
 Image groups: the tray menu's Images submenu lists the groups (click to
 switch) and creates, renames, closes and cleans up groups; Manage groups

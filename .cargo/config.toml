@@ -1,6 +1,6 @@
 [build]
 # Keep the developer machine responsive: the Windows host keeps running real apps.
-jobs = 3
+jobs = 2
 
 # x86-64-v2 (SSE4.2, POPCNT): required by Windows 11 24H2 anyway; gives the
 # image kernels packed 32-bit multiplies and min/max.

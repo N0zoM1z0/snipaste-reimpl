@@ -60,6 +60,20 @@ image operation, zoom, move (with a common offset), shadow and topmost
 toggles apply to all selected windows; "Export selected images to…" saves
 them at once. Closing or destroying several windows asks for confirmation.
 
+Ours: `Paste/include_active_window_for_multiselection` (default on) adds
+the window that had focus to a new selection on the first Ctrl+click.
+The two confirmations use our keys `Paste/confirm_close_multiple` and
+`Paste/confirm_destroy_multiple` (default on; the reference's names are
+encrypted). A selected window glows in the theme colour.
+
+## Crop (ours)
+
+"Crop" in the window menu selects the whole image; the eight grips and the
+inside drag the part to keep, dragging outside draws a new one; Enter or a
+double click cuts the image (annotations move along, the kept part stays
+where it is on screen), Esc or a right click cancels. The reference's
+crop interaction is not reverse-engineered (its UI strings are encrypted).
+
 ## Groups
 
 - Image windows belong to the current image group; groups are created

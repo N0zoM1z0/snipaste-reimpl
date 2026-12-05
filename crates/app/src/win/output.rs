@@ -132,6 +132,36 @@ pub fn ask_save_path(owner: windows::Win32::Foundation::HWND, title: &str) -> Op
     Some(p)
 }
 
+/// "Export selected images to…": one file per image in a chosen folder,
+/// named by the file name pattern with a running number.
+pub fn export_images(owner: windows::Win32::Foundation::HWND, imgs: Vec<Image>) {
+    let Some((folder, pattern, ext)) = with_app(|a| {
+        let ext = if a.cfg.settings.bool("Output/remember_image_extension", true) { a.cfg.settings.string("last_save_suffix", "png") } else { "png".into() };
+        (a.cfg.settings.string("last_save_folder", &desktop()), a.cfg.file_name_pattern(), ext)
+    }) else {
+        return;
+    };
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    let ext = if Format::from_extension(&ext).is_some() { ext } else { "png".into() };
+    let Some(dir) = sp_win::dialog::pick_folder(owner, &folder.replace('/', "\\")) else { return };
+    with_app(|a| {
+        a.cfg.settings.set_string("last_save_folder", &dir.replace('\\', "/"));
+        let _ = a.cfg.settings.save();
+    });
+    let stem = expand_now(&pattern, "");
+    let stem = std::path::Path::new(&stem).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(stem);
+    crate::log!("export: {} image(s) to {dir}", imgs.len());
+    for (i, img) in imgs.into_iter().enumerate() {
+        let mut path = PathBuf::from(&dir).join(format!("{stem}_{}.{ext}", i + 1));
+        let mut n = 2;
+        while path.exists() {
+            path = PathBuf::from(&dir).join(format!("{stem}_{}({n}).{ext}", i + 1));
+            n += 1;
+        }
+        save_file(path, img, 96.0);
+    }
+}
+
 /// "Save As" for an image already out of the snipping window.
 pub fn save_as_from(owner: windows::Win32::Foundation::HWND, img: Image, ctx: &Context) {
     if let Some(p) = ask_save_path(owner, &ctx.title) {

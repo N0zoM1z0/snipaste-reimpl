@@ -36,6 +36,12 @@ struct Pins {
     flashing: Vec<(HWND, u32)>,
     /// Closed pins that pasting brings back (newest last).
     closed: Vec<Pin>,
+    /// Windows hidden by "Hide other images for now".
+    hidden_others: Vec<HWND>,
+    /// The image window with focus and the one before it (Ctrl+click
+    /// includes the window that had focus in a new selection).
+    focus: Option<HWND>,
+    prev_focus: Option<HWND>,
     /// Clipboard sequence number when the last window was closed: pasting
     /// recovers closed windows only while the clipboard is unchanged.
     closed_seq: u32,
@@ -142,6 +148,10 @@ fn create_window(pin: Pin, flash: bool) -> HWND {
         return hwnd;
     }
     crate::win::app::no_ime(hwnd);
+    unsafe {
+        // Image files dropped on the window replace its image (Shift: a new window).
+        windows::Win32::UI::Shell::DragAcceptFiles(hwnd, true);
+    }
     present(hwnd, &pin);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -479,6 +489,116 @@ pub fn on_global(g: Global) {
     }
 }
 
+/// Files dropped on an image window: the first image replaces the window's
+/// image, or (Shift held) each image opens a new window there.
+fn dropped(hwnd: HWND, drop: windows::Win32::UI::Shell::HDROP) {
+    use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint};
+    let mut files = Vec::new();
+    let mut at = POINT::default();
+    unsafe {
+        let n = DragQueryFileW(drop, u32::MAX, None);
+        for i in 0..n.min(64) {
+            let len = DragQueryFileW(drop, i, None) as usize;
+            let mut buf = vec![0u16; len + 1];
+            DragQueryFileW(drop, i, Some(&mut buf));
+            files.push(String::from_utf16_lossy(&buf[..len]));
+        }
+        let _ = DragQueryPoint(drop, &mut at);
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at);
+        DragFinish(drop);
+    }
+    crate::log!("drop: {} file(s) on an image window", files.len());
+    if keys::down(0x10) {
+        for f in &files {
+            pin_file(f, Some(Point::new(at.x, at.y)));
+        }
+        return;
+    }
+    for f in &files {
+        let Ok(bytes) = std::fs::read(f) else { continue };
+        let anim = sp_image::codec::decode_animation(&bytes, sp_pin::session::ANIMATION_BUDGET);
+        let still = if anim.is_none() { sp_image::codec::decode(&bytes).ok().map(|i| i.converted(Order::Bgra)) } else { None };
+        if anim.is_none() && still.is_none() {
+            continue;
+        }
+        with_pins(|p| {
+            if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                w.pin.scene.clear_all();
+                w.pin.anim = None;
+                w.pin.source = Source::File(f.clone());
+                match anim {
+                    Some(a) => w.pin.set_animation(a.frames, bytes),
+                    None => w.pin.image = still.unwrap(),
+                }
+            }
+        });
+        redraw(hwnd);
+        arm_animation(hwnd);
+        save_session();
+        break;
+    }
+}
+
+/// Magnetic attachment while a window is dragged: the image's edges snap
+/// to the work area's and to other image windows' edges within
+/// `Paste/magnetic_attach_threshold` (20, DPI-scaled).
+fn magnetic(hwnd: HWND, r: &mut windows::Win32::Foundation::RECT) {
+    let Some((offset, size, scale, others)) = with_pins(|p| {
+        let w = p.shown.iter().find(|w| w.hwnd == hwnd)?;
+        if w.pin.annotating() {
+            return None;
+        }
+        let (win, img) = (w.pin.window_rect(), w.pin.image_rect());
+        // Windows moving along (the rest of a dragged selection) do not attract.
+        let others: Vec<Rect> =
+            p.shown.iter().filter(|o| o.hwnd != hwnd && !p.hidden_others.contains(&o.hwnd) && !(w.pin.selected && o.pin.selected)).map(|o| o.pin.image_rect()).collect();
+        Some(((img.x - win.x, img.y - win.y), (img.width, img.height), w.pin.scale, others))
+    })
+    .flatten() else {
+        return;
+    };
+    let threshold = with_app(|a| a.cfg.settings.int("Paste/magnetic_attach_threshold", 20)).unwrap_or(20);
+    let t = (threshold as f32 * scale).round() as i32;
+    if t <= 0 || keys::down(0x12) {
+        // Alt drags freely.
+        return;
+    }
+    let img = Rect::new(r.left + offset.0, r.top + offset.1, size.0, size.1);
+    let (work, _) = sp_win::screen::work_area_at(Point::new(img.x + img.width / 2, img.y + img.height / 2));
+    let (dx, dy) = sp_pin::magnetic_offset(img, work, &others, t);
+    r.left += dx;
+    r.right += dx;
+    r.top += dy;
+    r.bottom += dy;
+}
+
+/// "Hide other images for now": every other window is hidden until
+/// "Show hidden images".
+fn hide_others(keep: HWND) {
+    let others: Vec<HWND> = with_pins(|p| {
+        let v: Vec<HWND> = p.shown.iter().map(|w| w.hwnd).filter(|h| *h != keep && !p.hidden_others.contains(h)).collect();
+        p.hidden_others.extend(v.iter().copied());
+        v
+    })
+    .unwrap_or_default();
+    for h in others {
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+fn show_hidden_others() {
+    let hwnds = with_pins(|p| std::mem::take(&mut p.hidden_others)).unwrap_or_default();
+    for h in hwnds {
+        if is_pin(h) {
+            unsafe {
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+}
+
 /// Makes every pin clickable again (`no-click-through`).
 pub fn clear_click_through() {
     let hwnds: Vec<HWND> = with_pins(|p| {
@@ -572,13 +692,210 @@ fn snapshot(p: &Pin) -> Pin {
     c.active = p.active;
     c.flash = p.flash;
     c.shadow_color = p.shadow_color;
+    c.show_annotations = p.show_annotations;
+    c.selected = p.selected;
     c.anim = p.anim.clone();
     c
 }
 
 fn handle(hwnd: HWND, input: Input) {
-    let fx = with_pins(|p| p.shown.iter_mut().find(|w| w.hwnd == hwnd).map(|w| w.pin.handle(input))).flatten().unwrap_or_default();
+    // Keys and the wheel act on the whole selection (not while annotating or cropping).
+    if matches!(input, Input::KeyDown(..) | Input::Wheel(..)) {
+        let busy = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| w.pin.annotating() || w.pin.cropping())).flatten().unwrap_or(true);
+        let sel = targets(hwnd);
+        if !busy && sel.len() > 1 {
+            return handle_selection(hwnd, input, sel);
+        }
+    }
+    let (fx, cropped) = with_pins(|p| {
+        let w = p.shown.iter_mut().find(|w| w.hwnd == hwnd)?;
+        let was = w.pin.cropping();
+        let fx = w.pin.handle(input);
+        Some((fx, was && !w.pin.cropping()))
+    })
+    .flatten()
+    .unwrap_or_default();
     run_effects(hwnd, fx);
+    if cropped {
+        update_screen(hwnd);
+        save_session();
+    }
+}
+
+/// The selected windows, in stacking order of creation.
+fn selection() -> Vec<HWND> {
+    with_pins(|p| p.shown.iter().filter(|w| w.pin.selected).map(|w| w.hwnd).collect()).unwrap_or_default()
+}
+
+/// The windows an operation on `hwnd` applies to: the whole selection when
+/// `hwnd` belongs to it.
+fn targets(hwnd: HWND) -> Vec<HWND> {
+    let sel = selection();
+    if sel.contains(&hwnd) { sel } else { vec![hwnd] }
+}
+
+/// Applies `f` to the target windows of `hwnd` and redraws them.
+fn each(hwnd: HWND, f: impl Fn(&mut Pin)) {
+    for h in targets(hwnd) {
+        animation(h, &f);
+    }
+}
+
+/// One input for every selected window: the wheel zooms each around its
+/// centre; only the window that got the input copies, saves or opens menus.
+fn handle_selection(hwnd: HWND, input: Input, sel: Vec<HWND>) {
+    let mut closing = None;
+    for &h in &sel {
+        let fx = with_pins(|p| {
+            let w = p.shown.iter_mut().find(|w| w.hwnd == h)?;
+            let input = match &input {
+                Input::Wheel(_, d, m) if h != hwnd => {
+                    let (win, img) = (w.pin.window_rect(), w.pin.image_rect());
+                    Input::Wheel(sp_paint::Pt::new((img.x - win.x + img.width / 2) as f32, (img.y - win.y + img.height / 2) as f32), *d, *m)
+                }
+                i => i.clone(),
+            };
+            Some(w.pin.handle(input))
+        })
+        .flatten()
+        .unwrap_or_default();
+        let mut rest = Vec::new();
+        for e in fx {
+            match e {
+                PinEffect::Close => closing = Some(false),
+                PinEffect::Destroy => closing = Some(true),
+                PinEffect::Redraw | PinEffect::Moved => rest.push(e),
+                e if h == hwnd => rest.push(e),
+                _ => {}
+            }
+        }
+        run_effects(h, rest);
+    }
+    if let Some(destroy) = closing {
+        close_many(hwnd, sel, destroy);
+    }
+}
+
+/// Closes (or destroys) several windows, after asking when that is on.
+fn close_many(owner: HWND, hwnds: Vec<HWND>, destroy: bool) {
+    if hwnds.len() > 1 {
+        let (key, text) = if destroy {
+            ("Paste/confirm_destroy_multiple", w!("All selected images will be destroyed permanently.\nAre you sure you want to proceed?"))
+        } else {
+            ("Paste/confirm_close_multiple", w!("Are you sure you want to close all selected images?\nThis action cannot be undone."))
+        };
+        if with_app(|a| a.cfg.settings.bool(key, true)).unwrap_or(true) {
+            use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONQUESTION, MB_YESNO, MessageBoxW};
+            if unsafe { MessageBoxW(owner, text, w!("Snipaste"), MB_YESNO | MB_ICONQUESTION) } != IDYES {
+                return;
+            }
+        }
+    }
+    for h in hwnds {
+        close(h, destroy);
+    }
+}
+
+/// Clears the selection (a plain click on a window outside it).
+fn clear_selection() {
+    let was = with_pins(|p| {
+        p.shown
+            .iter_mut()
+            .filter(|w| w.pin.selected)
+            .map(|w| {
+                w.pin.selected = false;
+                w.hwnd
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for h in was {
+        redraw(h);
+    }
+}
+
+fn toggle_select(hwnd: HWND) {
+    let include_focus = with_app(|a| a.cfg.settings.bool("Paste/include_active_window_for_multiselection", true)).unwrap_or(true);
+    let changed = with_pins(|p| {
+        let none_selected = !p.shown.iter().any(|w| w.pin.selected);
+        let mut changed = vec![hwnd];
+        // The window that had focus joins a new selection.
+        if none_selected && include_focus {
+            if let Some(f) = p.prev_focus.filter(|f| *f != hwnd) {
+                if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == f) {
+                    w.pin.selected = true;
+                    changed.push(f);
+                }
+            }
+        }
+        if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+            w.pin.selected = !w.pin.selected;
+        }
+        changed
+    })
+    .unwrap_or_default();
+    for h in changed {
+        redraw(h);
+    }
+}
+
+fn select_all() {
+    let all = with_pins(|p| {
+        let hidden = p.hidden;
+        let skip = p.hidden_others.clone();
+        p.shown
+            .iter_mut()
+            .filter(|w| !hidden && !skip.contains(&w.hwnd))
+            .map(|w| {
+                w.pin.selected = true;
+                w.hwnd
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    for h in all {
+        redraw(h);
+    }
+}
+
+/// "Export selected images to…".
+fn export_selected(owner: HWND) {
+    let imgs: Vec<Image> = targets(owner).into_iter().filter_map(content_of).collect();
+    if !imgs.is_empty() {
+        output::export_images(owner, imgs);
+    }
+}
+
+/// While one selected window is dragged, the others follow it.
+fn drag_selection(hwnd: HWND, to: &windows::Win32::Foundation::RECT) {
+    let sel = selection();
+    if sel.len() < 2 || !sel.contains(&hwnd) {
+        return;
+    }
+    let mut now = windows::Win32::Foundation::RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut now) }.is_err() {
+        return;
+    }
+    let (dx, dy) = (to.left - now.left, to.top - now.top);
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    let moved: Vec<(HWND, Rect)> = with_pins(|p| {
+        p.shown
+            .iter_mut()
+            .filter(|w| w.pin.selected && w.hwnd != hwnd)
+            .map(|w| {
+                w.pin.pos = Point::new(w.pin.pos.x + dx, w.pin.pos.y + dy);
+                (w.hwnd, w.pin.window_rect())
+            })
+            .collect()
+    })
+    .unwrap_or_default();
+    for (h, r) in moved {
+        unsafe {
+            let _ = SetWindowPos(h, None, r.x, r.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
 }
 
 fn content_of(hwnd: HWND) -> Option<Image> {
@@ -587,9 +904,18 @@ fn content_of(hwnd: HWND) -> Option<Image> {
 }
 
 fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
+    let mut drawn = false;
     for e in fx {
         match e {
-            PinEffect::Redraw | PinEffect::Moved => redraw(hwnd),
+            // One repaint per input (the effects come after the change).
+            PinEffect::Redraw | PinEffect::Moved => {
+                if !drawn {
+                    redraw(hwnd);
+                    drawn = true;
+                }
+            }
+            PinEffect::ToggleSelect => toggle_select(hwnd),
+            PinEffect::SelectAll => select_all(),
             PinEffect::BeginDrag => unsafe {
                 let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
@@ -641,6 +967,7 @@ fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
                 }
             }
             PinEffect::Menu(p) => menu(hwnd, p),
+            PinEffect::OpenPreferences => crate::win::prefs::open(),
             PinEffect::Cursor(c) => {
                 let scale = with_pins(|p| {
                     let w = p.shown.iter_mut().find(|w| w.hwnd == hwnd)?;
@@ -674,7 +1001,16 @@ fn close(hwnd: HWND, destroy: bool) {
         Some(p.shown.remove(i).pin)
     })
     .flatten();
-    with_pins(|p| p.flashing.retain(|(h, _)| *h != hwnd));
+    with_pins(|p| {
+        p.flashing.retain(|(h, _)| *h != hwnd);
+        p.hidden_others.retain(|h| *h != hwnd);
+        if p.focus == Some(hwnd) {
+            p.focus = None;
+        }
+        if p.prev_focus == Some(hwnd) {
+            p.prev_focus = None;
+        }
+    });
     if crate::win::textbox::owner() == Some(hwnd) {
         crate::win::textbox::discard();
     }
@@ -706,11 +1042,29 @@ fn menu(hwnd: HWND, at: Point) {
         return;
     };
     let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+    let (file, has_items, show_items, background, others_hidden) = with_pins(|p| {
+        let w = p.shown.iter().find(|w| w.hwnd == hwnd)?;
+        let file = if let Source::File(f) = &w.pin.source { Some(f.clone()) } else { None };
+        Some((file, !w.pin.scene.is_empty(), w.pin.show_annotations, w.pin.background, !p.hidden_others.is_empty()))
+    })
+    .flatten()
+    .unwrap_or((None, false, true, Background::Transparent, false));
+    let selected = selection().len();
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Copy\tCtrl+C"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Save image as...\tCtrl+S"));
+        let _ = AppendMenuW(m, MF_STRING, 4, w!("Extract text (OCR)"));
+        let _ = AppendMenuW(m, MF_STRING, 8, w!("Crop"));
+        if file.is_some() {
+            let _ = AppendMenuW(m, MF_STRING, 5, w!("Copy file path"));
+            let _ = AppendMenuW(m, MF_STRING, 6, w!("Show in folder"));
+        }
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, MF_STRING | check(annotating), 3, w!("Annotate\tSpace"));
+        if has_items {
+            let _ = AppendMenuW(m, MF_STRING | check(show_items), 7, w!("Show annotations"));
+        }
         let groups = crate::win::groups::move_submenu();
         let _ = AppendMenuW(m, MF_POPUP, groups.0 as usize, w!("Move to group"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
@@ -729,6 +1083,7 @@ fn menu(hwnd: HWND, at: Point) {
         for (id, label) in [(30, w!("33.3%")), (31, w!("50%")), (32, w!("100%")), (33, w!("200%"))] {
             let _ = AppendMenuW(zoom, MF_STRING, id, label);
         }
+        let _ = AppendMenuW(zoom, MF_STRING, 34, w!("Custom..."));
         let _ = AppendMenuW(m, MF_POPUP, zoom.0 as usize, w!("Zoom"));
         let opacity = CreatePopupMenu().unwrap_or_default();
         for (id, label) in [(40, w!("100%")), (41, w!("80%")), (42, w!("60%")), (43, w!("40%"))] {
@@ -743,11 +1098,30 @@ fn menu(hwnd: HWND, at: Point) {
         let _ = AppendMenuW(process, MF_STRING | check(gray), 54, w!("Grayscale\t5"));
         let _ = AppendMenuW(process, MF_STRING | check(inverted), 55, w!("Invert color\t6"));
         let _ = AppendMenuW(m, MF_POPUP, process.0 as usize, w!("Image processing"));
+        let bg = CreatePopupMenu().unwrap_or_default();
+        for (id, label, on) in [
+            (100, w!("Transparent"), background == Background::Transparent),
+            (101, w!("Light checkerboard"), background == Background::LightChecker),
+            (102, w!("Dark checkerboard"), background == Background::DarkChecker),
+            (103, w!("Color..."), matches!(background, Background::Color(_))),
+        ] {
+            let _ = AppendMenuW(bg, MF_STRING | check(on), id, label);
+        }
+        let _ = AppendMenuW(m, MF_POPUP, bg.0 as usize, w!("Background"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, MF_STRING | check(shadow), 60, w!("Shadow"));
         let _ = AppendMenuW(m, MF_STRING | check(smooth), 61, w!("Smoothing"));
         let _ = AppendMenuW(m, MF_STRING | check(topmost), 62, w!("Stay on top"));
         let _ = AppendMenuW(m, MF_STRING, 63, w!("Mouse click-through"));
+        let _ = AppendMenuW(m, MF_STRING, 66, w!("Select all images\tCtrl+A"));
+        if selected > 0 {
+            let _ = AppendMenuW(m, MF_STRING, 67, &windows::core::HSTRING::from(format!("Export selected images to... ({selected})")));
+        }
+        let _ = AppendMenuW(m, MF_STRING, 64, w!("Hide other images for now"));
+        if others_hidden {
+            let _ = AppendMenuW(m, MF_STRING, 65, w!("Show hidden images"));
+        }
+        let _ = AppendMenuW(m, MF_STRING, 72, w!("Preferences...\tCtrl+Shift+P"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(m, MF_STRING, 70, w!("Close\tEsc"));
         let _ = AppendMenuW(m, MF_STRING, 71, w!("Destroy\tShift+Esc"));
@@ -759,6 +1133,44 @@ fn menu(hwnd: HWND, at: Point) {
         match cmd {
             1 => run_effects(hwnd, vec![PinEffect::Copy]),
             2 => run_effects(hwnd, vec![PinEffect::Save]),
+            4 => {
+                if let Some(img) = content_of(hwnd) {
+                    crate::win::commands::ocr_image(img);
+                }
+            }
+            5 => {
+                if let Some(f) = &file {
+                    let owner = with_app(|a| a.msg).unwrap_or_default();
+                    sp_win::clipboard::set_text(owner, f);
+                }
+            }
+            6 => {
+                if let Some(f) = &file {
+                    let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{f}")).spawn();
+                }
+            }
+            7 => each(hwnd, |p| p.show_annotations = !show_items),
+            8 => animation(hwnd, |p| p.begin_crop()),
+            66 => select_all(),
+            67 => export_selected(hwnd),
+            34 => {
+                let cur = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| w.pin.zoom)).flatten().unwrap_or(1.0);
+                if let Some((v, _)) = crate::win::dialogs::prompt("Zoom", "Zoom (%):", &format!("{:.0}", cur * 100.0), None) {
+                    if let Ok(pct) = v.trim().trim_end_matches('%').trim().parse::<f32>() {
+                        each(hwnd, |p| p.zoom_centered(pct / 100.0));
+                    }
+                }
+            }
+            100..=102 => each(hwnd, |p| p.background = [Background::Transparent, Background::LightChecker, Background::DarkChecker][(cmd - 100) as usize]),
+            103 => {
+                let start = if let Background::Color(c) = background { c } else { Rgba::WHITE };
+                if let Some(c) = crate::win::dialogs::pick_color(hwnd, start) {
+                    each(hwnd, |p| p.background = Background::Color(c));
+                }
+            }
+            64 => hide_others(hwnd),
+            65 => show_hidden_others(),
+            72 => crate::win::prefs::open(),
             id if id as usize == crate::win::groups::MOVE_NEW => crate::win::groups::move_pin(hwnd, None),
             id if (crate::win::groups::MOVE_BASE..crate::win::groups::MOVE_NEW).contains(&(id as usize)) => {
                 crate::win::groups::move_pin(hwnd, Some(id as usize - crate::win::groups::MOVE_BASE))
@@ -773,21 +1185,11 @@ fn menu(hwnd: HWND, at: Point) {
             }
             30..=33 => {
                 let z = [0.333, 0.5, 1.0, 2.0][(cmd - 30) as usize];
-                with_pins(|p| {
-                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
-                        w.pin.zoom = z;
-                    }
-                });
-                redraw(hwnd);
+                each(hwnd, |p| p.zoom_centered(z));
             }
             40..=43 => {
                 let o = [255u8, 204, 153, 102][(cmd - 40) as usize];
-                with_pins(|p| {
-                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
-                        w.pin.opacity = o;
-                    }
-                });
-                redraw(hwnd);
+                each(hwnd, |p| p.opacity = o);
             }
             80 => animation(hwnd, |p| {
                 let on = p.anim.as_ref().is_some_and(|a| !a.playing);
@@ -805,20 +1207,22 @@ fn menu(hwnd: HWND, at: Point) {
             54 => key('5'),
             55 => key('6'),
             60..=62 => {
-                with_pins(|p| {
-                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
-                        match cmd {
-                            60 => w.pin.shadow = !w.pin.shadow,
-                            61 => w.pin.smooth = !w.pin.smooth,
-                            _ => w.pin.topmost = !w.pin.topmost,
-                        }
+                // The clicked window's state decides for the whole selection.
+                let on = match cmd {
+                    60 => !shadow,
+                    61 => !smooth,
+                    _ => !topmost,
+                };
+                for h in targets(hwnd) {
+                    animation(h, |p| match cmd {
+                        60 => p.shadow = on,
+                        61 => p.smooth = on,
+                        _ => p.topmost = on,
+                    });
+                    if cmd == 62 {
+                        let _ = SetWindowPos(h, if on { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     }
-                });
-                if cmd == 62 {
-                    let top = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| w.pin.topmost)).flatten().unwrap_or(true);
-                    let _ = SetWindowPos(hwnd, if top { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 }
-                redraw(hwnd);
             }
             63 => {
                 with_pins(|p| {
@@ -829,8 +1233,8 @@ fn menu(hwnd: HWND, at: Point) {
                 let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT.0 as isize);
             }
-            70 => close(hwnd, false),
-            71 => close(hwnd, true),
+            70 => close_many(hwnd, targets(hwnd), false),
+            71 => close_many(hwnd, targets(hwnd), true),
             _ => {}
         }
     }
@@ -844,6 +1248,9 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     let mods = |wp: WPARAM| sp_snip::Mods { shift: wp.0 & 0x4 != 0, ctrl: wp.0 & 0x8 != 0, alt: keys::down(0x12), win: false };
     match msg {
         WM_LBUTTONDOWN => {
+            if wp.0 & 0x8 == 0 && !selection().contains(&hwnd) {
+                clear_selection();
+            }
             unsafe {
                 let _ = SetFocus(hwnd);
                 // Drawing keeps receiving the mouse outside the window.
@@ -904,13 +1311,34 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_ACTIVATE => {
             let active = (wp.0 & 0xFFFF) != 0;
+            let other = HWND(lp.0 as *mut _);
             with_pins(|p| {
                 if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
                     w.pin.active = active;
                 }
+                if active {
+                    if p.focus != Some(hwnd) {
+                        p.prev_focus = p.focus;
+                        p.focus = Some(hwnd);
+                    }
+                } else if p.focus == Some(hwnd) && !p.shown.iter().any(|w| w.hwnd == other) {
+                    // Focus left the image windows.
+                    p.focus = None;
+                    p.prev_focus = None;
+                }
             });
             redraw(hwnd);
             LRESULT(0)
+        }
+        WM_DROPFILES => {
+            dropped(hwnd, windows::Win32::UI::Shell::HDROP(wp.0 as *mut _));
+            LRESULT(0)
+        }
+        WM_MOVING => {
+            let r = unsafe { &mut *(lp.0 as *mut windows::Win32::Foundation::RECT) };
+            magnetic(hwnd, r);
+            drag_selection(hwnd, r);
+            LRESULT(1)
         }
         WM_EXITSIZEMOVE => {
             update_screen(hwnd);
@@ -1036,6 +1464,17 @@ pub fn test_closed() -> usize {
 
 pub fn test_input(hwnd: HWND, input: Input) {
     handle(hwnd, input);
+}
+
+/// Selected windows and the image size of each window.
+pub fn test_selection() -> (Vec<HWND>, Vec<(u32, u32)>) {
+    let sizes = with_pins(|p| p.shown.iter().map(|w| (w.pin.image.width(), w.pin.image.height())).collect()).unwrap_or_default();
+    (selection(), sizes)
+}
+
+/// The menu's "Crop".
+pub fn test_begin_crop(hwnd: HWND) {
+    animation(hwnd, |p| p.begin_crop());
 }
 
 /// Animation state of a window: (frame index, playing).

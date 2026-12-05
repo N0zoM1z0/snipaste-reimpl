@@ -53,18 +53,18 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Default annotation tool for snipping | Pro | P2 | open |
 | **Paste sources** | Image, color card, plain text, HTML (text-to-image), file images and paths | | P3 | done (HTML as rich text through `sp-text`; `Paste/ignore_text_format` pastes it as plain text) |
 | | GIF / APNG animation (play, pause, frame step, speed, loop) | | P3 | done (GIF, APNG, animated WebP files; 256 MB frame budget; kept across restarts) |
-| | Drag & drop files; web image auto-download | auto-download: Pro | P3 | open |
+| | Drag & drop files; web image auto-download | auto-download: Pro | P3 | partial (files dropped on image windows; web images open) |
 | | Paste as image / as plain text into other programs | Pro | P3 | done |
-| **Image windows** | Move, magnetic attach, zoom (wheel, keys, presets, custom), opacity | custom zoom: Pro | P3 | partial (move, zoom, presets, opacity; magnetic attach open) |
+| **Image windows** | Move, magnetic attach, zoom (wheel, keys, presets, custom), opacity | custom zoom: Pro | P3 | done (move, magnetic attach, zoom, presets, custom zoom in percent, opacity) |
 | | Rotate, flip, invert, grayscale | invert/grayscale: Pro | P3 | done |
 | | Reset, thumbnail mode, close/recover/destroy, hide/show all, click-through | | P3 | done |
-| | Shadow, smoothing, stay on top, background modes incl. custom color | custom color: Pro | P3 | partial (custom color UI open) |
-| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | partial (annotate: Space / menu, all tools, follows zoom/rotation; thumbnail annotating and toggling visibility open) |
-| | Crop, copy/save (unscaled), copy text/HTML/path, view in folder, print | unscaled: Pro | P3 | partial (copy, save, quick save; crop open) |
-| | Multi-selection, bulk operations, export selected | Pro | P3 | open |
+| | Shadow, smoothing, stay on top, background modes incl. custom color | custom color: Pro | P3 | partial (custom color via the system color dialog; pseudo-transparent open) |
+| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | partial (annotate: Space / menu, all tools, follows zoom/rotation; show/hide annotations; thumbnail annotating open) |
+| | Crop, copy/save (unscaled), copy text/HTML/path, view in folder, print | unscaled: Pro | P3 | partial (copy, save, quick save, crop, copy file path, view in folder; print open) |
+| | Multi-selection, bulk operations, export selected | Pro | P3 | done (Ctrl+click, Ctrl+A, keys/wheel/menu on all, drag together, close with confirmation, export) |
 | | Esc / Shift+Esc actions; configurable mouse actions | Esc actions: Pro | P3 | done (defaults) |
 | | Virtual desktops: assign, all desktops | assign: Pro | P4 | open |
-| | Hide other images for now / show hidden | Pro | P3 | open |
+| | Hide other images for now / show hidden | Pro | P3 | done |
 | **Groups** | Create, rename, switch (next/prev/name/list), empty, close, flash after switch | | P3 | done (tray "Images" menu, window menu "Move to group", CLI, hotkeys; idle groups live on disk) |
 | | Group manager, import/export `.zip`, remove empty | manager: Pro | P3 | done (our archive format; importing the reference's `.zip` open) |
 | | Session backup and restore; restore off-screen images | | P3 | done (own format) |

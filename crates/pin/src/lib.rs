@@ -80,6 +80,29 @@ pub enum PinEffect {
     Cursor(CursorShape),
     /// Open the text box at a window-local point.
     EditText { at: Point, size: f32, color: Rgba },
+    /// Ctrl+Shift+P: the Preferences window (useful with the tray icon hidden).
+    OpenPreferences,
+    /// Ctrl+click: add the window to (or take it out of) the selection.
+    ToggleSelect,
+    /// Ctrl+A: select every visible image window.
+    SelectAll,
+}
+
+/// Crop mode: the part to keep, in view pixels relative to the image's
+/// top-left; the whole image when it starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Crop {
+    pub rect: Rect,
+    drag: Option<(Grip, Point, Rect)>,
+}
+
+/// What a crop drag changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    New,
+    Move,
+    /// Edges moved: left, top, right, bottom.
+    Edges(bool, bool, bool, bool),
 }
 
 pub struct Pin {
@@ -108,6 +131,12 @@ pub struct Pin {
     pub active: bool,
     /// Flash ring color (new windows flash red, yellow, green).
     pub flash: Option<Rgba>,
+    /// Annotations shown (the menu can hide them; copies follow).
+    pub show_annotations: bool,
+    /// Crop mode.
+    pub crop: Option<Crop>,
+    /// Part of a multi-selection (drawn like a window with focus).
+    pub selected: bool,
     /// Glow color while not active (`Paste/shadow_color`).
     pub shadow_color: Rgba,
     /// Annotation mode: the editor, its toolbar under the image.
@@ -150,6 +179,9 @@ impl Pin {
             theme: Rgba::rgb(32, 128, 240),
             active: false,
             flash: None,
+            show_annotations: true,
+            crop: None,
+            selected: false,
             shadow_color: Rgba::BLACK,
             annot: None,
             screen: Rect::new(-100_000, -100_000, 200_000, 200_000),
@@ -209,7 +241,8 @@ impl Pin {
 
     /// The content at 100 %: image + annotations, transformed and filtered.
     pub fn content(&self, shaper: &dyn TextShaper) -> Image {
-        self.content_with(self.scene.items().map(|(_, i)| i).collect(), shaper)
+        let items = if self.show_annotations { self.scene.items().map(|(_, i)| i).collect() } else { Vec::new() };
+        self.content_with(items, shaper)
     }
 
     /// What is shown: [`Pin::content`] with the annotation in progress; the
@@ -217,7 +250,8 @@ impl Pin {
     fn shown_content(&self, shaper: &dyn TextShaper) -> std::borrow::Cow<'_, Image> {
         let items = match &self.annot {
             Some(a) => a.visible_items(&self.scene),
-            None => self.scene.items().map(|(_, i)| i).collect(),
+            None if self.show_annotations => self.scene.items().map(|(_, i)| i).collect(),
+            None => Vec::new(),
         };
         let untouched = items.is_empty() && !self.flip_h && !self.flip_v && self.rotation % 4 == 0 && !self.grayscale && !self.inverted;
         if untouched { std::borrow::Cow::Borrowed(&self.image) } else { std::borrow::Cow::Owned(self.content_with(items, shaper)) }
@@ -437,7 +471,7 @@ impl Pin {
         let m = self.margin();
         let mut out = if self.shadow {
             // The glow takes the theme color while the window has focus.
-            let c = if (self.active || self.annot.is_some()) && !self.click_through { self.theme } else { self.shadow_color };
+            let c = if (self.active || self.selected || self.annot.is_some() || self.crop.is_some()) && !self.click_through { self.theme } else { self.shadow_color };
             self.shadow(w, h, m, Rgba::rgb(c.r, c.g, c.b))
         } else {
             Image::new(w + 2 * m as u32, h + 2 * m as u32, Order::Bgra)
@@ -477,7 +511,179 @@ impl Pin {
         } else if let Some(c) = self.flash {
             ring_in(&mut out, image, self.dpi(1.0).max(1), |_, _| c);
         }
+        if let Some(c) = &self.crop {
+            self.draw_crop(&mut out, image, c.rect);
+        }
         out
+    }
+
+    /// Crop mode: the part cut away dimmed, the kept part outlined, grips.
+    fn draw_crop(&self, out: &mut Image, image: Rect, keep: Rect) {
+        let keep = Rect::new(image.x + keep.x, image.y + keep.y, keep.width, keep.height);
+        let ow = out.width() as usize;
+        let data = out.data_mut();
+        for y in image.y.max(0)..image.bottom() {
+            for x in image.x.max(0)..image.right() {
+                if keep.contains(Point::new(x, y)) {
+                    continue;
+                }
+                let i = (y as usize * ow + x as usize) * 4;
+                // 50 % black over the (premultiplied) pixel.
+                for k in 0..3 {
+                    data[i + k] /= 2;
+                }
+                data[i + 3] = (u32::from(data[i + 3]) / 2 + 128) as u8;
+            }
+        }
+        let t = self.dpi(1.0).max(1);
+        ring_in(out, keep.inflate(t), t, |_, _| self.theme);
+        let g = self.dpi(3.0).max(2);
+        for (gx, gy) in crop_grips(keep) {
+            let r = Rect::new(gx - g, gy - g, 2 * g + 1, 2 * g + 1);
+            ring_in(out, r, g + 1, |_, _| self.theme);
+            ring_in(out, r, 1, |_, _| Rgba::WHITE);
+        }
+    }
+
+    pub fn cropping(&self) -> bool {
+        self.crop.is_some()
+    }
+
+    /// Starts crop mode with the whole image selected.
+    pub fn begin_crop(&mut self) {
+        self.set_annotating(false);
+        self.thumbnail = false;
+        let (w, h) = self.view_size();
+        self.crop = Some(Crop { rect: Rect::new(0, 0, w as i32, h as i32), drag: None });
+    }
+
+    /// Cuts the image to the crop rectangle and leaves crop mode; the kept
+    /// part stays where it is on screen. Annotations move along.
+    pub fn apply_crop(&mut self) {
+        let Some(c) = self.crop.take() else { return };
+        let (w, h) = self.view_size();
+        let keep = c.rect.intersect(Rect::new(0, 0, w as i32, h as i32));
+        let Some(keep) = keep.filter(|k| k.width >= 1 && k.height >= 1) else { return };
+        if keep == Rect::new(0, 0, w as i32, h as i32) {
+            return;
+        }
+        let m = self.margin() as f32;
+        let a = self.view_to_image(sp_paint::Pt::new(m + keep.x as f32, m + keep.y as f32));
+        let b = self.view_to_image(sp_paint::Pt::new(m + keep.right() as f32, m + keep.bottom() as f32));
+        let (iw, ih) = (self.image.width() as i32, self.image.height() as i32);
+        let x0 = (a.x.min(b.x).round() as i32).clamp(0, iw - 1);
+        let y0 = (a.y.min(b.y).round() as i32).clamp(0, ih - 1);
+        let x1 = (a.x.max(b.x).round() as i32).clamp(x0 + 1, iw);
+        let y1 = (a.y.max(b.y).round() as i32).clamp(y0 + 1, ih);
+        let src = Rect::new(x0, y0, x1 - x0, y1 - y0);
+        self.image = self.image.crop(src);
+        if let Some(an) = self.anim.as_mut() {
+            let frames: Vec<(Image, u32)> = an.frames.iter().map(|(f, d)| (f.crop(src), *d)).collect();
+            // The session keeps an encoded copy: the cropped frames as a GIF.
+            an.source = std::sync::Arc::new(sp_image::codec::encode_animated_gif(&frames).unwrap_or_default());
+            an.frames = std::sync::Arc::new(frames);
+            self.image = an.frames[an.index.min(an.frames.len() - 1)].0.clone();
+        }
+        let mut scene = Scene::new();
+        for (_, it) in self.scene.items() {
+            let mut it = it.clone();
+            it.translate(-x0 as f32, -y0 as f32);
+            scene.add(it);
+        }
+        self.scene = scene;
+        self.pos = Point::new(self.pos.x + keep.x, self.pos.y + keep.y);
+    }
+
+    /// Input in crop mode (window-local points).
+    fn handle_crop(&mut self, input: &Input) -> Vec<PinEffect> {
+        use PinEffect::*;
+        let win = self.window_rect();
+        let m = self.margin();
+        let (w, h) = self.view_size();
+        let bounds = Rect::new(0, 0, w as i32, h as i32);
+        let local = |p: sp_paint::Pt| Point::new(p.x.floor() as i32 + win.x - self.pos.x - m, p.y.floor() as i32 + win.y - self.pos.y - m);
+        let tol = self.dpi(6.0).max(3);
+        let Some(c) = self.crop.as_mut() else { return Vec::new() };
+        let grip_at = |r: Rect, p: Point| -> Grip {
+            let near = |a: i32, b: i32| (a - b).abs() <= tol;
+            let inside_y = p.y >= r.y - tol && p.y <= r.bottom() + tol;
+            let inside_x = p.x >= r.x - tol && p.x <= r.right() + tol;
+            let (l, t, rt, b) = (near(p.x, r.x) && inside_y, near(p.y, r.y) && inside_x, near(p.x, r.right()) && inside_y, near(p.y, r.bottom()) && inside_x);
+            if l || t || rt || b {
+                Grip::Edges(l, t, rt && !l, b && !t)
+            } else if r.contains(p) {
+                Grip::Move
+            } else {
+                Grip::New
+            }
+        };
+        let cursor = |g: Grip| match g {
+            Grip::New => sp_snip::CursorShape::Cross,
+            Grip::Move => sp_snip::CursorShape::Move,
+            Grip::Edges(l, t, r, b) => match (l || r, t || b) {
+                (true, true) if (l && t) || (r && b) => sp_snip::CursorShape::SizeNWSE,
+                (true, true) => sp_snip::CursorShape::SizeNESW,
+                (true, false) => sp_snip::CursorShape::SizeWE,
+                _ => sp_snip::CursorShape::SizeNS,
+            },
+        };
+        match *input {
+            Input::Down(p, Button::Left, _) => {
+                let p = local(p);
+                let g = grip_at(c.rect, p);
+                c.drag = Some((g, p, c.rect));
+                if g == Grip::New {
+                    c.rect = Rect::new(p.x.clamp(0, bounds.width), p.y.clamp(0, bounds.height), 0, 0);
+                    c.drag = Some((g, p, c.rect));
+                }
+                vec![Redraw]
+            }
+            Input::Move(p) => {
+                let p = local(p);
+                let Some((g, start, orig)) = c.drag else { return vec![Cursor(cursor(grip_at(c.rect, p)))] };
+                let (dx, dy) = (p.x - start.x, p.y - start.y);
+                c.rect = match g {
+                    Grip::New => {
+                        let q = Point::new(p.x.clamp(0, bounds.width), p.y.clamp(0, bounds.height));
+                        Rect::new(orig.x.min(q.x), orig.y.min(q.y), (q.x - orig.x).abs(), (q.y - orig.y).abs())
+                    }
+                    Grip::Move => Rect::new((orig.x + dx).clamp(0, bounds.width - orig.width), (orig.y + dy).clamp(0, bounds.height - orig.height), orig.width, orig.height),
+                    Grip::Edges(l, t, r, b) => {
+                        let (mut x0, mut y0, mut x1, mut y1) = (orig.x, orig.y, orig.right(), orig.bottom());
+                        if l {
+                            x0 = (x0 + dx).clamp(0, bounds.width);
+                        }
+                        if r {
+                            x1 = (x1 + dx).clamp(0, bounds.width);
+                        }
+                        if t {
+                            y0 = (y0 + dy).clamp(0, bounds.height);
+                        }
+                        if b {
+                            y1 = (y1 + dy).clamp(0, bounds.height);
+                        }
+                        Rect::new(x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs())
+                    }
+                };
+                vec![Redraw]
+            }
+            Input::Up(..) => {
+                c.drag = None;
+                if c.rect.width < 2 || c.rect.height < 2 {
+                    c.rect = bounds;
+                }
+                vec![Redraw]
+            }
+            Input::DoubleClick(_, Button::Left, _) | Input::KeyDown(Key::Enter, _) => {
+                self.apply_crop();
+                vec![Cursor(sp_snip::CursorShape::Arrow), Redraw, Moved]
+            }
+            Input::KeyDown(Key::Esc, _) | Input::Down(_, Button::Right, _) => {
+                self.crop = None;
+                vec![Cursor(sp_snip::CursorShape::Arrow), Redraw]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// Input in annotation mode; `None` leaves it to the normal handling.
@@ -604,6 +810,13 @@ impl Pin {
         Some(fx)
     }
 
+    /// Zooms keeping the window's centre in place (menu, custom zoom).
+    pub fn zoom_centered(&mut self, z: f32) {
+        let r = self.frame_rect();
+        self.thumbnail = false;
+        self.zoom_to(z, Point::new(r.width / 2, r.height / 2));
+    }
+
     fn zoom_to(&mut self, z: f32, anchor: Point) {
         let z = z.clamp(0.05, 16.0);
         let (ow, oh) = self.view_size();
@@ -649,6 +862,9 @@ impl Pin {
     /// Handles input in window-local coordinates.
     pub fn handle(&mut self, input: Input) -> Vec<PinEffect> {
         use PinEffect::*;
+        if self.crop.is_some() {
+            return self.handle_crop(&input);
+        }
         if self.annot.is_some() {
             if let Some(mut fx) = self.handle_annotation(&input) {
                 if fx.contains(&Redraw) && !fx.contains(&Moved) {
@@ -671,6 +887,7 @@ impl Pin {
             Point::new(r.width / 2, r.height / 2)
         };
         match input {
+            Input::Down(_, Button::Left, m) if m.ctrl => fx.push(ToggleSelect),
             Input::Down(_, Button::Left, _) => fx.push(BeginDrag),
             Input::Down(p, Button::Middle, _) => {
                 self.reset(ipt(p));
@@ -735,8 +952,10 @@ impl Pin {
                 (Key::Char('c'), Mods { ctrl: true, .. }) | (Key::Insert, Mods { ctrl: true, .. }) => fx.push(Copy),
                 (Key::Char('s'), Mods { ctrl: true, shift: true, .. }) => fx.push(QuickSave),
                 (Key::Char('s'), Mods { ctrl: true, .. }) => fx.push(Save),
+                (Key::Char('p'), Mods { ctrl: true, shift: true, .. }) => fx.push(OpenPreferences),
                 (Key::Char('p'), Mods { ctrl: true, .. }) => fx.push(Print),
                 (Key::Char('v'), Mods { ctrl: true, .. }) => fx.push(ReplaceFromClipboard),
+                (Key::Char('a'), Mods { ctrl: true, .. }) => fx.push(SelectAll),
                 (Key::Space, _) => {
                     self.set_annotating(true);
                     fx.push(Redraw);
@@ -787,6 +1006,42 @@ fn checker(w: u32, h: u32, dark: bool) -> Image {
         }
     }
     img
+}
+
+/// Magnetic attachment: how far to shift a dragged image `img` so that
+/// an edge lands on a work-area edge or on a facing edge of another image
+/// window, when one is within `t` pixels (per axis; the nearest wins).
+pub fn magnetic_offset(img: Rect, work: Rect, others: &[Rect], t: i32) -> (i32, i32) {
+    let mut xs = vec![work.x, work.right()];
+    let mut ys = vec![work.y, work.bottom()];
+    for o in others {
+        // Only edges the image could touch: the other window overlaps it
+        // (within the threshold) along the other axis.
+        if o.y < img.bottom() + t && img.y < o.bottom() + t {
+            xs.extend([o.x, o.right()]);
+        }
+        if o.x < img.right() + t && img.x < o.right() + t {
+            ys.extend([o.y, o.bottom()]);
+        }
+    }
+    let snap = |lo: i32, hi: i32, lines: &[i32]| -> i32 {
+        let mut best: Option<i32> = None;
+        for &l in lines {
+            for d in [l - lo, l - hi] {
+                if d.abs() <= t && best.is_none_or(|b| d.abs() < b.abs()) {
+                    best = Some(d);
+                }
+            }
+        }
+        best.unwrap_or(0)
+    };
+    (snap(img.x, img.right(), &xs), snap(img.y, img.bottom(), &ys))
+}
+
+/// The eight grip centres of a rectangle.
+fn crop_grips(r: Rect) -> [(i32, i32); 8] {
+    let (cx, cy) = (r.x + r.width / 2, r.y + r.height / 2);
+    [(r.x, r.y), (cx, r.y), (r.right(), r.y), (r.right(), cy), (r.right(), r.bottom()), (cx, r.bottom()), (r.x, r.bottom()), (r.x, cy)]
 }
 
 /// A ring `t` pixels wide on the inside of `r`, colored per pixel.
@@ -883,6 +1138,104 @@ mod tests {
         assert_eq!(p.opacity, 229);
         p.handle(Input::DoubleClick(Pt::new(1.0, 1.0), Button::Left, Mods::SHIFT));
         assert!(p.thumbnail);
+    }
+
+    #[test]
+    fn crop_by_dragging_an_edge_and_moving() {
+        let mut p = pin();
+        p.begin_crop();
+        assert!(p.cropping());
+        let m = p.margin() as f32;
+        // Drag the left edge 10 px right, the top edge 5 px down.
+        p.handle(Input::Down(Pt::new(m + 0.5, m + 10.5), Button::Left, Mods::NONE));
+        p.handle(Input::Move(Pt::new(m + 10.5, m + 10.5)));
+        p.handle(Input::Up(Pt::new(m + 10.5, m + 10.5), Button::Left, Mods::NONE));
+        p.handle(Input::Down(Pt::new(m + 20.5, m + 0.5), Button::Left, Mods::NONE));
+        p.handle(Input::Move(Pt::new(m + 20.5, m + 5.5)));
+        p.handle(Input::Up(Pt::new(m + 20.5, m + 5.5), Button::Left, Mods::NONE));
+        assert_eq!(p.crop.as_ref().unwrap().rect, Rect::new(10, 5, 30, 15));
+        // Esc cancels; the image is untouched.
+        let mut q = pin();
+        q.begin_crop();
+        q.handle(Input::KeyDown(Key::Esc, Mods::NONE));
+        assert!(!q.cropping());
+        assert_eq!(q.image.width(), 40);
+        let before = p.image_rect();
+        let fx = p.handle(Input::KeyDown(Key::Enter, Mods::NONE));
+        assert!(fx.contains(&PinEffect::Redraw));
+        assert!(!p.cropping());
+        assert_eq!((p.image.width(), p.image.height()), (30, 15));
+        assert_eq!(p.image.pixel(0, 0), Rgba::rgb(60, 60, 50), "was (10, 5)");
+        let after = p.image_rect();
+        assert_eq!((after.x, after.y), (before.x + 10, before.y + 5), "the kept part stays in place");
+    }
+
+    #[test]
+    fn crop_follows_rotation_zoom_and_annotations() {
+        let mut p = pin();
+        p.rotation = 1; // shown 20×40: view (x, y) = image (y, 19 − x)
+        p.zoom = 2.0; // view 40×80
+        p.scene.add(sp_paint::Item::new(sp_paint::ItemKind::Number { center: Pt::new(30.0, 10.0), radius: 2.0, value: 1, group: 0, color: Rgba::rgb(255, 0, 0), text_color: Rgba::WHITE }));
+        p.begin_crop();
+        // Keep the view's top half: image columns 0..20, all rows.
+        p.crop.as_mut().unwrap().rect = Rect::new(0, 0, 40, 40);
+        p.apply_crop();
+        assert_eq!((p.image.width(), p.image.height()), (20, 20));
+        assert_eq!(p.view_size(), (40, 40));
+        // Nothing was cut from the left or top: annotations keep their place.
+        let (_, it) = p.scene.items().next().unwrap();
+        let b = it.bounds();
+        assert!((b.x + b.w / 2.0 - 30.0).abs() < 0.01, "columns 0..20 kept: x unchanged ({b:?})");
+        // Crop the right half of the rotated view instead → image rows 0..10.
+        let mut q = pin();
+        q.rotation = 1;
+        q.begin_crop();
+        q.crop.as_mut().unwrap().rect = Rect::new(10, 0, 10, 40);
+        q.apply_crop();
+        assert_eq!((q.image.width(), q.image.height()), (40, 10));
+        assert_eq!(q.image.pixel(0, 0), pin().image.pixel(0, 0));
+    }
+
+    #[test]
+    fn magnetic_attachment() {
+        let work = Rect::new(0, 0, 1920, 1040);
+        // Near the work area's left and top edges.
+        assert_eq!(magnetic_offset(Rect::new(12, 15, 100, 50), work, &[], 20), (-12, -15));
+        // Too far: no pull.
+        assert_eq!(magnetic_offset(Rect::new(300, 300, 100, 50), work, &[], 20), (0, 0));
+        // The right edge meets another window's left edge; tops align too.
+        let other = Rect::new(500, 300, 200, 100);
+        assert_eq!(magnetic_offset(Rect::new(390, 305, 100, 50), work, &[other], 20), (10, -5));
+        // A window far below does not attract horizontally.
+        assert_eq!(magnetic_offset(Rect::new(390, 800, 100, 50), work, &[other], 20), (0, 0));
+    }
+
+    #[test]
+    fn ctrl_click_toggles_selection() {
+        let mut p = pin();
+        assert_eq!(p.handle(Input::Down(Pt::new(15.0, 15.0), Button::Left, Mods::CTRL)), vec![PinEffect::ToggleSelect]);
+        p.selected = true;
+        let f = p.frame(&BoxShaper);
+        let m = p.margin() as u32;
+        let c = f.pixel_raw(m - 1, m + 10);
+        assert!(c[0] > c[2], "selected windows glow in the theme colour: {c:?}");
+    }
+
+    #[test]
+    fn preferences_key_hidden_annotations_and_centered_zoom() {
+        let mut p = pin();
+        assert_eq!(p.handle(Input::KeyDown(Key::Char('p'), Mods::CTRL_SHIFT)), vec![PinEffect::OpenPreferences]);
+        assert_eq!(p.handle(Input::KeyDown(Key::Char('p'), Mods::CTRL)), vec![PinEffect::Print]);
+        p.scene.add(sp_paint::Item::new(sp_paint::ItemKind::Number { center: Pt::new(10.0, 10.0), radius: 5.0, value: 1, group: 0, color: Rgba::rgb(255, 0, 0), text_color: Rgba::WHITE }));
+        assert_ne!(p.content(&BoxShaper).pixel(10, 10), p.image.pixel(10, 10));
+        p.show_annotations = false;
+        assert_eq!(p.content(&BoxShaper).pixel(10, 10), p.image.pixel(10, 10));
+        let before = p.image_rect();
+        p.zoom_centered(2.0);
+        let after = p.image_rect();
+        assert_eq!(p.view_size(), (80, 40));
+        let c = |r: Rect| (r.x + r.width / 2, r.y + r.height / 2);
+        assert!((c(before).0 - c(after).0).abs() <= 1 && (c(before).1 - c(after).1).abs() <= 1, "{before:?} {after:?}");
     }
 
     #[test]

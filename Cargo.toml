@@ -44,6 +44,13 @@ unsafe_op_in_unsafe_fn = "warn"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Tests and clippy only: no debug info and no incremental cache keep the
+# debug build small (it was ~6.5 GB with them).
+[profile.dev]
+debug = 0
+incremental = false
+strip = "debuginfo"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

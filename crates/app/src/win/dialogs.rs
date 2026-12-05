@@ -154,3 +154,27 @@ pub fn message(owner: HWND, title: &str, text: &str, error: bool) {
         MessageBoxW(owner, &HSTRING::from(text), &HSTRING::from(title), MB_OK | icon | MB_TOPMOST | MB_SETFOREGROUND);
     }
 }
+
+/// The system color dialog; `None` when cancelled.
+pub fn pick_color(owner: HWND, start: sp_core::Rgba) -> Option<sp_core::Rgba> {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+    thread_local! {
+        static CUSTOM: std::cell::RefCell<[COLORREF; 16]> = const { std::cell::RefCell::new([COLORREF(0x00FF_FFFF); 16]) };
+    }
+    CUSTOM.with(|custom| {
+        let mut custom = custom.borrow_mut();
+        let mut cc = CHOOSECOLORW {
+            lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: owner,
+            rgbResult: COLORREF(u32::from(start.r) | u32::from(start.g) << 8 | u32::from(start.b) << 16),
+            lpCustColors: custom.as_mut_ptr(),
+            Flags: CC_RGBINIT | CC_FULLOPEN,
+            ..Default::default()
+        };
+        unsafe { ChooseColorW(&mut cc) }.as_bool().then(|| {
+            let v = cc.rgbResult.0;
+            sp_core::Rgba::rgb((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8)
+        })
+    })
+}

@@ -519,7 +519,77 @@ fn run_pin_selftest(_desk: isize) -> Result<String, String> {
     }
     let annotated = pin_annotation_selftest(&real)?;
     let animated = pin_animation_selftest()?;
-    Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}, {annotated}, {animated}", tr.width, tr.height))
+    let selected = pin_selection_selftest(&real)?;
+    Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}, {annotated}, {animated}, {selected}", tr.width, tr.height))
+}
+
+/// Ctrl+click selects two windows; a key zooms both, arrows move both;
+/// crop cuts one window in place; Esc closes the selection together.
+fn pin_selection_selftest(real: &dyn Fn(HWND) -> Rect) -> Result<String, String> {
+    use crate::win::pins;
+    use sp_snip::{Button, Input, Key, Mods};
+    for h in pins::test_state().iter().map(|s| s.0) {
+        pins::test_input(h, Input::KeyDown(Key::Esc, Mods::SHIFT));
+    }
+    crate::win::app::with_app(|a| a.cfg.settings.set_bool("Paste/confirm_close_multiple", false));
+    pins::pin_image(Image::filled(120, 80, Order::Bgra, Rgba::rgb(200, 40, 40)), Some(Point::new(100, 100)));
+    pins::pin_image(Image::filled(60, 40, Order::Bgra, Rgba::rgb(40, 200, 40)), Some(Point::new(400, 100)));
+    let st = pins::test_state();
+    let (a, b) = (st[0].0, st[1].0);
+    let at = sp_paint::Pt::new(20.0, 20.0);
+    pins::test_input(a, Input::Down(at, Button::Left, Mods::CTRL));
+    pins::test_input(b, Input::Down(at, Button::Left, Mods::CTRL));
+    let (sel, _) = pins::test_selection();
+    if sel != vec![a, b] {
+        return Err(format!("selection {sel:?}, expected both"));
+    }
+    pins::test_input(a, Input::KeyDown(Key::Char('='), Mods::NONE));
+    let z: Vec<f32> = pins::test_state().iter().map(|s| s.2).collect();
+    if z.iter().any(|z| *z <= 1.0) {
+        return Err(format!("zoom key on one selected window: zooms {z:?}"));
+    }
+    let before: Vec<Rect> = pins::test_state().iter().map(|s| s.1).collect();
+    pins::test_input(b, Input::KeyDown(Key::Right, Mods::NONE));
+    let after: Vec<Rect> = pins::test_state().iter().map(|s| s.1).collect();
+    if after.iter().zip(&before).any(|(n, o)| n.x != o.x + 1) || after.iter().zip([a, b]).any(|(r, h)| real(h) != *r) {
+        return Err(format!("arrow key moved {before:?} → {after:?}"));
+    }
+    // A plain click on another window clears the selection.
+    pins::pin_image(Image::filled(50, 50, Order::Bgra, Rgba::rgb(40, 40, 200)), Some(Point::new(700, 100)));
+    let c = pins::test_state()[2].0;
+    unsafe {
+        SendMessageW(c, windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN, WPARAM(1), lp(5, 5));
+        SendMessageW(c, windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP, WPARAM(0), lp(5, 5));
+    }
+    if !pins::test_selection().0.is_empty() {
+        return Err("a plain click did not clear the selection".into());
+    }
+    // Crop window c: drag its left edge 20 px right, Enter.
+    let rc = pins::test_state()[2].1;
+    pins::test_begin_crop(c);
+    let m = {
+        let img = crate::win::pins::image_rect_of(c).ok_or("no image rect")?;
+        (img.x - rc.x) as f32
+    };
+    pins::test_input(c, Input::Down(sp_paint::Pt::new(m + 0.5, m + 20.5), Button::Left, Mods::NONE));
+    pins::test_input(c, Input::Move(sp_paint::Pt::new(m + 20.5, m + 20.5)));
+    pins::test_input(c, Input::Up(sp_paint::Pt::new(m + 20.5, m + 20.5), Button::Left, Mods::NONE));
+    pins::test_input(c, Input::KeyDown(Key::Enter, Mods::NONE));
+    let (_, sizes) = pins::test_selection();
+    let rc2 = pins::test_state()[2].1;
+    if sizes[2] != (30, 50) || rc2.x != rc.x + 20 || real(c) != rc2 {
+        return Err(format!("crop: size {:?}, window {rc:?} → {rc2:?} (real {:?})", sizes[2], real(c)));
+    }
+    // Select all, Esc closes every window at once.
+    pins::test_input(a, Input::KeyDown(Key::Char('a'), Mods::CTRL));
+    if pins::test_selection().0.len() != 3 {
+        return Err("Ctrl+A did not select every window".into());
+    }
+    pins::test_input(a, Input::KeyDown(Key::Esc, Mods::NONE));
+    if !pins::test_state().is_empty() {
+        return Err(format!("Esc left {} selected window(s) open", pins::test_state().len()));
+    }
+    Ok("selection: Ctrl+click, zoom + move together, crop in place, Ctrl+A + Esc".into())
 }
 
 /// An animated GIF file pasted as a window plays on its own timer and pauses.
