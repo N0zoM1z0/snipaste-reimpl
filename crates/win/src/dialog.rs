@@ -86,3 +86,14 @@ unsafe fn result_path(item: &IShellItem) -> Option<String> {
         s
     }
 }
+
+/// The user's desktop folder (follows redirection, e.g. to OneDrive).
+pub fn desktop_folder() -> Option<String> {
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}

@@ -50,7 +50,7 @@ pub fn expand_now(pattern: &str, title: &str) -> String {
 }
 
 fn desktop() -> String {
-    std::env::var("USERPROFILE").map(|p| format!("{p}\\Desktop")).unwrap_or_else(|_| ".".into())
+    sp_win::dialog::desktop_folder().or_else(|| std::env::var("USERPROFILE").ok().map(|p| format!("{p}\\Desktop"))).unwrap_or_else(|| ".".into())
 }
 
 /// The image with the configured shadow around it.
