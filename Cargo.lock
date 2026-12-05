@@ -989,6 +989,7 @@ dependencies = [
 name = "sp-pin"
 version = "0.1.0"
 dependencies = [
+ "image",
  "sp-core",
  "sp-formats",
  "sp-image",

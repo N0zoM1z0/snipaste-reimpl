@@ -52,9 +52,10 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 - [x] Close and recover on paste, destroy, hide/show all, session restore.
 - [x] Annotating image windows (Space / menu): the snipping window's editor (`sp_snip::editor::Annotator`) in image pixels, toolbar inside the same layered window, input mapped through zoom, flips and rotation; text through a shared native text box.
 - [x] Image groups: create (named, optionally activated), rename, switch (next, previous, by name, from a list), empty, close, remove empty groups, move a window to a group, flash after switching; Group Manager with reordering and `.zip` import/export; only the current group in memory.
-- [ ] Rich HTML rendering (`sp-text`), GIF/APNG playback, drag and drop, crop, multi-selection, magnetic attach, importing the reference's group archives.
+- [x] Animated GIF, APNG and WebP windows: play/pause, previous/next frame, speed; frames decoded once within a memory budget, the source file saved with the session; window frames redraw without copies (shadow cached, 1080p in ~3.4 ms).
+- [ ] Rich HTML rendering (`sp-text`), drag and drop, crop, multi-selection, magnetic attach, importing the reference's group archives.
 
-**Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins, annotation with real mouse/keyboard messages and the text box); `--selftest-groups` ✔ (create, switch, move, export + import, close, remove empty, restart from disk, empty).
+**Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins, annotation with real mouse/keyboard messages and the text box, an animated GIF playing and pausing); `--selftest-groups` ✔ (create, switch, move, export + import, close, remove empty, restart from disk, empty).
 
 ## P4 — Shell and integration — core done
 

@@ -42,6 +42,8 @@ copies, right click opens the menu. Space (or the menu's Annotate) shows
 the annotation toolbar under the image: the snipping tools, undo/redo,
 save, and ✓ to finish; annotations are drawn in image pixels and follow
 zooming and rotation. Esc puts the tool down, a second Esc finishes.
+Animated GIF, APNG and WebP files play; the window menu pauses them,
+steps frames and sets the speed.
 
 Image groups: the tray menu's Images submenu lists the groups (click to
 switch) and creates, renames, closes and cleans up groups; Manage groups

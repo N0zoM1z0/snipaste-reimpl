@@ -142,7 +142,47 @@ fn create_window(pin: Pin, flash: bool) -> HWND {
     if flash {
         start_flash(hwnd);
     }
+    arm_animation(hwnd);
     hwnd
+}
+
+const ANIM_TIMER: usize = 2;
+
+/// (Re)starts or stops a window's frame timer.
+fn arm_animation(hwnd: HWND) {
+    let hidden = with_pins(|p| p.hidden).unwrap_or(false);
+    let delay = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).and_then(|w| w.pin.frame_delay())).flatten();
+    unsafe {
+        match delay {
+            Some(d) if !hidden => {
+                SetTimer(hwnd, ANIM_TIMER, d, None);
+            }
+            _ => {
+                let _ = KillTimer(hwnd, ANIM_TIMER);
+            }
+        }
+    }
+}
+
+fn animation_tick(hwnd: HWND) {
+    with_pins(|p| {
+        if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+            w.pin.step_frame(1);
+        }
+    });
+    redraw(hwnd);
+    arm_animation(hwnd);
+}
+
+/// Applies a change to a window's animation, then redraws and re-arms it.
+fn animation(hwnd: HWND, f: impl FnOnce(&mut Pin)) {
+    with_pins(|p| {
+        if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+            f(&mut w.pin);
+        }
+    });
+    redraw(hwnd);
+    arm_animation(hwnd);
 }
 
 fn start_flash(hwnd: HWND) {
@@ -192,12 +232,39 @@ pub fn pin_image(img: Image, at: Option<Point>) {
 }
 
 fn pin_with_source(img: Image, source: Source, at: Option<Point>) {
+    pin_full(img, source, at, None);
+}
+
+/// Pins an image file; animated GIF, APNG and WebP files play. Returns
+/// whether the file was an image.
+fn pin_file(path: &str, at: Option<Point>) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    if let Some(a) = sp_image::codec::decode_animation(&bytes, sp_pin::session::ANIMATION_BUDGET) {
+        let first = a.frames[0].0.clone();
+        pin_full(first, Source::File(path.to_string()), at, Some((a.frames, bytes)));
+        return true;
+    }
+    match sp_image::codec::decode(&bytes) {
+        Ok(img) => {
+            pin_with_source(img.converted(Order::Bgra), Source::File(path.to_string()), at);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+type Frames = (Vec<(Image, u32)>, Vec<u8>);
+
+fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>) {
     let (theme, shadow, smooth, opacity) = with_app(|a| {
         let s = &a.cfg.settings;
         (a.cfg.theme(), s.bool("Paste/show_shadow", true), s.bool("Paste/smooth_scaling", true), s.int("Paste/default_opacity", 100).clamp(10, 100))
     })
     .unwrap_or((Rgba::rgb(30, 144, 255), true, true, 100));
     let mut pin = Pin::new(img, source, Point::new(0, 0));
+    if let Some((frames, bytes)) = anim {
+        pin.set_animation(frames, bytes);
+    }
     pin.theme = theme;
     pin.shadow = shadow;
     pin.smooth = smooth;
@@ -242,10 +309,7 @@ pub fn paste_clipboard() {
             let never_paths = with_app(|a| a.cfg.settings.bool("Paste/do_not_paste_file_path", false)).unwrap_or(false);
             let mut any = false;
             for f in &files {
-                if let Some(img) = std::fs::read(f).ok().and_then(|b| sp_image::codec::decode(&b).ok()) {
-                    pin_with_source(img.converted(Order::Bgra), Source::File(f.clone()), None);
-                    any = true;
-                }
+                any |= pin_file(f, None);
             }
             if !any && !never_paths {
                 let text = files.join("\n");
@@ -275,9 +339,7 @@ pub fn paste_command(p: sp_cli::PasteArgs) {
         sp_cli::PasteSource::Html(h) => pin_text_at(&html_to_text(&h), Source::Html(h.clone()), at),
         sp_cli::PasteSource::Files(files) => {
             for f in files {
-                if let Some(img) = std::fs::read(&f).ok().and_then(|b| sp_image::codec::decode(&b).ok()) {
-                    pin_with_source(img.converted(Order::Bgra), Source::File(f), at);
-                }
+                pin_file(&f, at);
             }
         }
     }
@@ -328,6 +390,8 @@ fn set_hidden(hidden: bool) {
         unsafe {
             let _ = ShowWindow(h, if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE });
         }
+        // Hidden animations stop drawing.
+        arm_animation(h);
     }
 }
 
@@ -438,6 +502,7 @@ fn snapshot(p: &Pin) -> Pin {
     c.theme = p.theme;
     c.active = p.active;
     c.flash = p.flash;
+    c.anim = p.anim.clone();
     c
 }
 
@@ -544,6 +609,7 @@ fn close(hwnd: HWND, destroy: bool) {
     }
     unsafe {
         let _ = KillTimer(hwnd, FLASH_TIMER);
+        let _ = KillTimer(hwnd, ANIM_TIMER);
         let _ = DestroyWindow(hwnd);
     }
     if let (Some(mut pin), false) = (pin, destroy) {
@@ -560,6 +626,7 @@ fn close(hwnd: HWND, destroy: bool) {
 }
 
 fn menu(hwnd: HWND, at: Point) {
+    let anim = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).and_then(|w| w.pin.anim.as_ref().map(|a| (a.playing, a.speed)))).flatten();
     let Some((shadow, smooth, topmost, inverted, gray, annotating)) = with_pins(|p| {
         p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| (w.pin.shadow, w.pin.smooth, w.pin.topmost, w.pin.inverted, w.pin.grayscale, w.pin.annotating()))
     })
@@ -575,6 +642,17 @@ fn menu(hwnd: HWND, at: Point) {
         let groups = crate::win::groups::move_submenu();
         let _ = AppendMenuW(m, MF_POPUP, groups.0 as usize, w!("Move to group"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        if let Some((playing, speed)) = anim {
+            let _ = AppendMenuW(m, MF_STRING, 80, if playing { w!("Pause") } else { w!("Play") });
+            let _ = AppendMenuW(m, MF_STRING, 81, w!("Previous frame"));
+            let _ = AppendMenuW(m, MF_STRING, 82, w!("Next frame"));
+            let speeds = CreatePopupMenu().unwrap_or_default();
+            for (i, v) in sp_pin::ANIMATION_SPEEDS.iter().enumerate() {
+                let _ = AppendMenuW(speeds, MF_STRING | check((v - speed).abs() < 1e-3), 90 + i, &windows::core::HSTRING::from(format!("{v}×")));
+            }
+            let _ = AppendMenuW(m, MF_POPUP, speeds.0 as usize, w!("Speed"));
+            let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        }
         let zoom = CreatePopupMenu().unwrap_or_default();
         for (id, label) in [(30, w!("33.3%")), (31, w!("50%")), (32, w!("100%")), (33, w!("200%"))] {
             let _ = AppendMenuW(zoom, MF_STRING, id, label);
@@ -639,6 +717,15 @@ fn menu(hwnd: HWND, at: Point) {
                 });
                 redraw(hwnd);
             }
+            80 => animation(hwnd, |p| {
+                let on = p.anim.as_ref().is_some_and(|a| !a.playing);
+                p.set_playing(on);
+            }),
+            81 | 82 => animation(hwnd, |p| {
+                p.set_playing(false);
+                p.step_frame(if cmd == 81 { -1 } else { 1 });
+            }),
+            90..=95 => animation(hwnd, |p| p.set_speed(sp_pin::ANIMATION_SPEEDS[(cmd - 90) as usize])),
             50 => key('1'),
             51 => key('2'),
             52 => key('3'),
@@ -758,6 +845,10 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             save_session();
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == ANIM_TIMER => {
+            animation_tick(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER if wp.0 == FLASH_TIMER => {
             flash_tick(hwnd);
             LRESULT(0)
@@ -803,6 +894,7 @@ pub fn take_all() -> Vec<Pin> {
         }
         unsafe {
             let _ = KillTimer(w.hwnd, FLASH_TIMER);
+            let _ = KillTimer(w.hwnd, ANIM_TIMER);
             let _ = DestroyWindow(w.hwnd);
         }
         let mut pin = w.pin;
@@ -842,6 +934,7 @@ pub fn remove(hwnd: HWND) -> Option<Pin> {
     }
     unsafe {
         let _ = KillTimer(hwnd, FLASH_TIMER);
+        let _ = KillTimer(hwnd, ANIM_TIMER);
         let _ = DestroyWindow(hwnd);
     }
     let mut pin = w.pin;
@@ -870,6 +963,15 @@ pub fn test_closed() -> usize {
 
 pub fn test_input(hwnd: HWND, input: Input) {
     handle(hwnd, input);
+}
+
+/// Animation state of a window: (frame index, playing).
+pub fn test_animation(hwnd: HWND) -> Option<(usize, bool)> {
+    with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).and_then(|w| w.pin.anim.as_ref().map(|a| (a.index, a.playing)))).flatten()
+}
+
+pub fn test_pause(hwnd: HWND) {
+    animation(hwnd, |p| p.set_playing(false));
 }
 
 /// The window bitmap of a pin (self-tests).

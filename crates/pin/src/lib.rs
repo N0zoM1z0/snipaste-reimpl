@@ -39,6 +39,24 @@ pub enum Source {
     File(String),
 }
 
+/// Animated content (GIF, APNG, WebP): frames, the original file (saved
+/// with the session) and playback.
+#[derive(Clone, Debug)]
+pub struct Anim {
+    /// Full frames and their display times (ms).
+    pub frames: std::sync::Arc<Vec<(Image, u32)>>,
+    pub source: std::sync::Arc<Vec<u8>>,
+    pub index: usize,
+    pub playing: bool,
+    /// Playback speed factor.
+    pub speed: f32,
+}
+
+/// Size, margin and color of a window shadow.
+type ShadowKey = (u32, u32, i32, Rgba);
+
+pub const ANIMATION_SPEEDS: [f32; 6] = [0.25, 0.5, 1.0, 1.5, 2.0, 4.0];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PinEffect {
     /// Re-render the window bitmap.
@@ -95,6 +113,10 @@ pub struct Pin {
     pub screen: Rect,
     /// Colors of the annotation property bar.
     pub palette: Vec<Rgba>,
+    /// Frames of an animated image; `image` is the frame shown.
+    pub anim: Option<Anim>,
+    /// The last shadow (size, margin, color) — redrawing reuses it.
+    shadow_cache: std::cell::RefCell<Option<(ShadowKey, Image)>>,
     prev_zoom: Option<f32>,
     hover: Option<Action>,
 }
@@ -128,8 +150,45 @@ impl Pin {
             annot: None,
             screen: Rect::new(-100_000, -100_000, 200_000, 200_000),
             palette: toolbar::DEFAULT_PALETTE.to_vec(),
+            anim: None,
+            shadow_cache: std::cell::RefCell::new(None),
             prev_zoom: None,
             hover: None,
+        }
+    }
+
+    /// Makes the window animated (playing from the first frame).
+    pub fn set_animation(&mut self, frames: Vec<(Image, u32)>, source: Vec<u8>) {
+        if frames.is_empty() {
+            return;
+        }
+        self.image = frames[0].0.clone();
+        self.anim = Some(Anim { frames: std::sync::Arc::new(frames), source: std::sync::Arc::new(source), index: 0, playing: true, speed: 1.0 });
+    }
+
+    /// Time until the next frame (ms) while playing.
+    pub fn frame_delay(&self) -> Option<u32> {
+        let a = self.anim.as_ref().filter(|a| a.playing)?;
+        Some(((a.frames[a.index].1 as f32 / a.speed).round() as u32).max(10))
+    }
+
+    /// Shows the frame `delta` steps away (wrapping).
+    pub fn step_frame(&mut self, delta: i32) {
+        let Some(a) = self.anim.as_mut() else { return };
+        let n = a.frames.len() as i64;
+        a.index = (a.index as i64 + i64::from(delta)).rem_euclid(n) as usize;
+        self.image = a.frames[a.index].0.clone();
+    }
+
+    pub fn set_playing(&mut self, on: bool) {
+        if let Some(a) = self.anim.as_mut() {
+            a.playing = on;
+        }
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        if let Some(a) = self.anim.as_mut() {
+            a.speed = speed.clamp(0.1, 10.0);
         }
     }
 
@@ -144,11 +203,27 @@ impl Pin {
         self.content_with(self.scene.items().map(|(_, i)| i).collect(), shaper)
     }
 
-    /// [`Pin::content`] with the annotation in progress.
-    fn shown_content(&self, shaper: &dyn TextShaper) -> Image {
-        match &self.annot {
-            Some(a) => self.content_with(a.visible_items(&self.scene), shaper),
-            None => self.content(shaper),
+    /// What is shown: [`Pin::content`] with the annotation in progress; the
+    /// image itself (no copy) when nothing changes it.
+    fn shown_content(&self, shaper: &dyn TextShaper) -> std::borrow::Cow<'_, Image> {
+        let items = match &self.annot {
+            Some(a) => a.visible_items(&self.scene),
+            None => self.scene.items().map(|(_, i)| i).collect(),
+        };
+        let untouched = items.is_empty() && !self.flip_h && !self.flip_v && self.rotation % 4 == 0 && !self.grayscale && !self.inverted;
+        if untouched { std::borrow::Cow::Borrowed(&self.image) } else { std::borrow::Cow::Owned(self.content_with(items, shaper)) }
+    }
+
+    fn shadow(&self, w: u32, h: u32, m: i32, c: Rgba) -> Image {
+        let key = (w, h, m, c);
+        let mut cache = self.shadow_cache.borrow_mut();
+        match cache.as_ref() {
+            Some((k, img)) if *k == key => img.clone(),
+            _ => {
+                let img = sp_image::effects::box_shadow(w, h, m as u32, c, Order::Bgra);
+                *cache = Some((key, img.clone()));
+                img
+            }
         }
     }
 
@@ -338,35 +413,37 @@ impl Pin {
     fn frame_body(&self, shaper: &dyn TextShaper) -> Image {
         let content = self.shown_content(shaper);
         let (w, h) = self.view_size();
-        let filter = if (w, h) == (content.width(), content.height()) {
-            Filter::Nearest
-        } else if w < content.width() {
-            Filter::Area
-        } else if self.smooth {
-            Filter::Bilinear
+        let shown = if (w, h) == (content.width(), content.height()) {
+            content
         } else {
-            Filter::Nearest
+            let filter = if w < content.width() {
+                Filter::Area
+            } else if self.smooth {
+                Filter::Bilinear
+            } else {
+                Filter::Nearest
+            };
+            std::borrow::Cow::Owned(resize(&content, w, h, filter))
         };
-        let shown = resize(&content, w, h, filter);
         let m = self.margin();
         let mut out = if self.shadow {
             let c = if self.active { Rgba::rgba(self.theme.r, self.theme.g, self.theme.b, 130) } else { Rgba::rgba(0, 0, 0, 90) };
-            sp_image::effects::box_shadow(w, h, m as u32, c, Order::Bgra)
+            self.shadow(w, h, m, c)
         } else {
             Image::new(w + 2 * m as u32, h + 2 * m as u32, Order::Bgra)
         };
-        let mut body = match self.background {
-            Background::Transparent => Image::new(w, h, Order::Bgra),
-            Background::Color(c) => Image::filled(w, h, Order::Bgra, c),
-            Background::LightChecker | Background::DarkChecker => checker(w, h, self.background == Background::DarkChecker),
-        };
-        sp_image::composite::blend(&mut body, &shown, 0, 0, 255);
-        // Clear the shadow under the body, then place it (transparent pixels stay see-through).
-        for y in 0..h as i32 {
-            let row = out.row_mut((y + m) as u32);
-            row[m as usize * 4..(m as usize + w as usize) * 4].fill(0);
+        // The body replaces the shadow under it (transparent pixels stay see-through).
+        match self.background {
+            Background::Transparent => out.paste(&shown, m, m),
+            bg => {
+                let mut body = match bg {
+                    Background::Color(c) => Image::filled(w, h, Order::Bgra, c),
+                    _ => checker(w, h, bg == Background::DarkChecker),
+                };
+                sp_image::composite::blend(&mut body, &shown, 0, 0, 255);
+                out.paste(&body, m, m);
+            }
         }
-        out.paste(&body, m, m);
         // The border sits just outside the image (it never hides pixels):
         // theme color when active or flashing, a soft gray otherwise.
         let (edge, width) = if self.flash {
@@ -904,5 +981,25 @@ mod tests {
         assert_eq!(p.image_rect(), Rect::new(before.x + 7, before.y - 3, before.width, before.height));
         // Clicking the image without a tool drags the window as usual.
         assert_eq!(p.handle(Input::Down(local(&p, Point::new(p.image_rect().x + 3, p.image_rect().y + 3)), Button::Left, Mods::NONE)), vec![PinEffect::BeginDrag]);
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+    use sp_paint::text::BoxShaper;
+
+    /// `cargo test --release -p sp-pin frame_timing -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn frame_timing() {
+        for (w, h) in [(640u32, 480u32), (1920, 1080)] {
+            let p = Pin::new(Image::filled(w, h, Order::Bgra, Rgba::rgb(10, 20, 30)), Source::Image, Point::new(0, 0));
+            let t = std::time::Instant::now();
+            for _ in 0..10 {
+                std::hint::black_box(p.frame(&BoxShaper));
+            }
+            eprintln!("{w}x{h}: {:?} per frame", t.elapsed() / 10);
+        }
     }
 }

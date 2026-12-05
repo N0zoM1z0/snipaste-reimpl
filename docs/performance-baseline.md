@@ -108,3 +108,23 @@ idle. It is available as `Snip/fast_capture=true` (single monitor; falls
 back to BitBlt). Showing and painting the window adds a few milliseconds
 (`--selftest-snip` opens a session in ~33 ms on a hidden desktop, where
 painting is not throttled by DWM).
+
+## Image windows
+
+Rendering an image window's bitmap (shadow, content, border) at 100 %
+zoom, `sp-pin` `frame_timing` (release, Linux, one core):
+
+| Size | Before | After |
+|---|---|---|
+| 640×480 | 4.2 ms | 0.46 ms |
+| 1920×1080 | 33.4 ms | 3.4 ms |
+
+The image is used in place when nothing changes it (no copy), 100 % zoom
+skips resampling, transparent backgrounds are copied rather than blended,
+and the shadow is cached per size and color. Animated windows redraw at
+their frame rate with this cost.
+
+Text: the GDI shaper keeps the last 128 short strings it rasterized, so
+the snipping window's key tips and labels cost nothing after the first
+snip (first frame p50 12 ms with or without the tips panel; uncached the
+panel added 6–8 ms).

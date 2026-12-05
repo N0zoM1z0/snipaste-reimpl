@@ -24,14 +24,23 @@ struct Cache {
     original_bitmap: Option<HGDIOBJ>,
 }
 
+/// Text, family, size bits, bold, italic.
+type MaskKey = (String, String, u32, bool, bool);
+
 pub struct GdiShaper {
     pub default_family: String,
     cache: RefCell<Option<Cache>>,
+    /// Recently rasterized short strings (tips, labels), newest last.
+    masks: RefCell<Vec<(MaskKey, TextMask)>>,
 }
+
+/// Strings longer than this are not kept (text windows, long labels).
+const MASK_CACHE_MAX_TEXT: usize = 120;
+const MASK_CACHE_ENTRIES: usize = 128;
 
 impl Default for GdiShaper {
     fn default() -> Self {
-        Self { default_family: "Microsoft YaHei UI".into(), cache: RefCell::new(None) }
+        Self { default_family: "Microsoft YaHei UI".into(), cache: RefCell::new(None), masks: RefCell::new(Vec::new()) }
     }
 }
 
@@ -78,6 +87,31 @@ fn create_font(family: &str, font: &FontSpec) -> HFONT {
 
 impl TextShaper for GdiShaper {
     fn rasterize(&self, text: &str, font: &FontSpec) -> TextMask {
+        if text.len() > MASK_CACHE_MAX_TEXT {
+            return self.rasterize_uncached(text, font);
+        }
+        let key = (text.to_string(), font.family.clone(), font.size.to_bits(), font.bold, font.italic);
+        {
+            let mut masks = self.masks.borrow_mut();
+            if let Some(i) = masks.iter().position(|(k, _)| *k == key) {
+                let hit = masks.remove(i);
+                let mask = hit.1.clone();
+                masks.push(hit);
+                return mask;
+            }
+        }
+        let mask = self.rasterize_uncached(text, font);
+        let mut masks = self.masks.borrow_mut();
+        if masks.len() >= MASK_CACHE_ENTRIES {
+            masks.remove(0);
+        }
+        masks.push((key, mask.clone()));
+        mask
+    }
+}
+
+impl GdiShaper {
+    fn rasterize_uncached(&self, text: &str, font: &FontSpec) -> TextMask {
         let mut wtext: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().collect();
         if wtext.is_empty() {
             return TextMask { width: 0, height: 0, data: Vec::new() };

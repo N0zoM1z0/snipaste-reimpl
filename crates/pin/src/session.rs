@@ -2,10 +2,11 @@
 //! positions, view state and annotations.
 //!
 //! ```text
-//! "SPPN" · u32 version (1) · u32 count · count × window:
+//! "SPPN" · u32 version (2) · u32 count · count × window:
 //!   QByteArray png · i32 x · i32 y · f64 zoom · u8 opacity · u32 rotation
 //!   bool flip_h, flip_v, inverted, grayscale, smooth, shadow, thumbnail, topmost
 //!   QByteArray annotations (sp_paint::codec)
+//!   QByteArray animated source file (null if still; version ≥ 2)
 //! ```
 //!
 //! Integers are big-endian (QDataStream conventions, `sp_formats::datastream`).
@@ -18,7 +19,9 @@ use sp_image::codec::{PngCompression, PngOptions};
 use crate::{Pin, Source};
 
 pub const MAGIC: &[u8; 4] = b"SPPN";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+/// Memory allowed for one window's decoded animation frames.
+pub const ANIMATION_BUDGET: usize = 256 << 20;
 
 /// Encodes windows (images as fast-compressed PNG).
 pub fn encode<'a>(pins: impl ExactSizeIterator<Item = &'a Pin>) -> Vec<u8> {
@@ -31,6 +34,7 @@ pub fn encode<'a>(pins: impl ExactSizeIterator<Item = &'a Pin>) -> Vec<u8> {
         w.qbytearray(Some(&png)).i32(p.pos.x).i32(p.pos.y).f64(f64::from(p.zoom)).u8(p.opacity).u32(p.rotation);
         w.bool(p.flip_h).bool(p.flip_v).bool(p.inverted).bool(p.grayscale).bool(p.smooth).bool(p.shadow).bool(p.thumbnail).bool(p.topmost);
         w.qbytearray(Some(&sp_paint::codec::encode(p.scene.items().map(|(_, i)| i))));
+        w.qbytearray(p.anim.as_ref().map(|a| a.source.as_slice()));
     }
     w.buf
 }
@@ -41,7 +45,7 @@ pub fn count(data: &[u8]) -> Option<u32> {
         return None;
     }
     let mut r = Reader::new(&data[4..]);
-    (r.u32().ok()? == VERSION).then_some(())?;
+    (1..=VERSION).contains(&r.u32().ok()?).then_some(())?;
     r.u32().ok()
 }
 
@@ -52,12 +56,13 @@ pub fn decode(data: &[u8]) -> Vec<Pin> {
         return out;
     }
     let mut r = Reader::new(&data[4..]);
-    if r.u32().ok() != Some(VERSION) {
+    let version = r.u32().unwrap_or(0);
+    if !(1..=VERSION).contains(&version) {
         return out;
     }
     let n = r.u32().unwrap_or(0);
     for _ in 0..n {
-        match decode_one(&mut r) {
+        match decode_one(&mut r, version) {
             Some(p) => out.push(p),
             None => break,
         }
@@ -65,7 +70,7 @@ pub fn decode(data: &[u8]) -> Vec<Pin> {
     out
 }
 
-fn decode_one(r: &mut Reader) -> Option<Pin> {
+fn decode_one(r: &mut Reader, version: u32) -> Option<Pin> {
     let png = r.qbytearray().ok()??;
     let img = sp_image::codec::decode(png).ok()?.converted(Order::Bgra);
     let mut p = Pin::new(img, Source::Image, Point::new(r.i32().ok()?, r.i32().ok()?));
@@ -82,6 +87,13 @@ fn decode_one(r: &mut Reader) -> Option<Pin> {
     p.topmost = r.bool().ok()?;
     for it in sp_paint::codec::decode(r.qbytearray().ok()??).ok()? {
         p.scene.add(it);
+    }
+    if version >= 2 {
+        if let Some(src) = r.qbytearray().ok()? {
+            if let Some(a) = sp_image::codec::decode_animation(src, ANIMATION_BUDGET) {
+                p.set_animation(a.frames, src.to_vec());
+            }
+        }
     }
     Some(p)
 }
@@ -113,6 +125,13 @@ mod tests {
         }));
         let b = Pin::new(img, Source::Image, Point::new(5, 6));
         let data = encode([&a, &b].into_iter());
+        // A version 1 record (no animation field) still reads: one still
+        // window, its trailing null animation field (4 × 0xFF) removed.
+        let mut v1 = encode([&b].into_iter());
+        assert_eq!(v1[v1.len() - 4..], [0xFF; 4]);
+        v1.truncate(v1.len() - 4);
+        v1[4..8].copy_from_slice(&1u32.to_be_bytes());
+        assert_eq!(decode(&v1).len(), 1);
         assert_eq!(count(&data), Some(2));
         let back = decode(&data);
         assert_eq!(back.len(), 2);
@@ -123,5 +142,34 @@ mod tests {
         // A truncated record keeps the windows before the damage.
         assert_eq!(decode(&data[..data.len() - 10]).len(), 1);
         assert!(decode(b"nope").is_empty() && count(b"SPPN").is_none());
+    }
+
+    #[test]
+    fn animated_windows_round_trip() {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, RgbaImage};
+        let mut gif = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut gif);
+            enc.set_repeat(Repeat::Infinite).unwrap();
+            for i in 0..4u8 {
+                let img = RgbaImage::from_pixel(10, 10, image::Rgba([i * 60, 0, 0, 255]));
+                enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(80, 1))).unwrap();
+            }
+        }
+        let anim = sp_image::codec::decode_animation(&gif, ANIMATION_BUDGET).unwrap();
+        let mut p = Pin::new(Image::new(1, 1, Order::Bgra), Source::Image, Point::new(0, 0));
+        p.set_animation(anim.frames, gif.clone());
+        assert_eq!((p.image.width(), p.frame_delay()), (10, Some(80)));
+        p.set_speed(2.0);
+        assert_eq!(p.frame_delay(), Some(40));
+        p.step_frame(-1);
+        assert_eq!(p.anim.as_ref().unwrap().index, 3, "wraps backwards");
+        assert!(p.image.pixel(5, 5).r > 150);
+        p.set_playing(false);
+        assert_eq!(p.frame_delay(), None);
+        let back = decode(&encode([&p].into_iter()));
+        let a = back[0].anim.as_ref().expect("still animated after a restart");
+        assert_eq!((a.frames.len(), a.index, a.playing), (4, 0, true));
     }
 }

@@ -40,7 +40,9 @@ pub fn capture(args: &[String]) -> i32 {
         let cursor = sp_win::screen::capture_cursor().map(|(i, p)| (i, Point::new(p.x - origin.x, p.y - origin.y)));
         let t2 = Instant::now();
         size = (screen.width(), screen.height());
-        let s = Snipper::new(SnipSource { screen, monitors, regions, cursor }, SnipConfig::default());
+        // SP_BENCH_NO_TIPS=1 measures without the key-binding tips panel.
+        let cfg = SnipConfig { show_tips: std::env::var_os("SP_BENCH_NO_TIPS").is_none(), ..SnipConfig::default() };
+        let s = Snipper::new(SnipSource { screen, monitors, regions, cursor }, cfg);
         let t3 = Instant::now();
         let mut back = Image::new(size.0, size.1, Order::Bgra);
         s.render(&mut back, s.bounds(), &shaper);
@@ -341,7 +343,52 @@ fn run_pin_selftest(_desk: isize) -> Result<String, String> {
     let text = pins::test_state();
     let tr = text.first().ok_or("text pin missing")?.1;
     let annotated = pin_annotation_selftest(&real)?;
-    Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}, {annotated}", tr.width, tr.height))
+    let animated = pin_animation_selftest()?;
+    Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}, {annotated}, {animated}", tr.width, tr.height))
+}
+
+/// An animated GIF file pasted as a window plays on its own timer and pauses.
+fn pin_animation_selftest() -> Result<String, String> {
+    use crate::win::pins;
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
+    let frames: Vec<(Image, u32)> = (0..5u8).map(|i| (Image::filled(64, 48, Order::Bgra, Rgba::rgb(i * 50, 80, 160)), 40)).collect();
+    let gif = sp_image::codec::encode_animated_gif(&frames).map_err(|e| e.to_string())?;
+    let path = std::env::temp_dir().join(format!("sp-selftest-{}.gif", std::process::id()));
+    std::fs::write(&path, gif).map_err(|e| e.to_string())?;
+    let before = pins::test_state().len();
+    pins::paste_command(sp_cli::PasteArgs { source: sp_cli::PasteSource::Files(vec![path.to_string_lossy().into_owned()]), pos: Some((700, 500)) });
+    let _ = std::fs::remove_file(&path);
+    let state = pins::test_state();
+    if state.len() != before + 1 {
+        return Err("the GIF file was not pinned".into());
+    }
+    let hwnd = state.last().unwrap().0;
+    let pump = |ms: u64| {
+        let t = std::time::Instant::now();
+        let mut m = MSG::default();
+        while t.elapsed() < std::time::Duration::from_millis(ms) {
+            unsafe {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    pump(300);
+    let (frame, playing) = pins::test_animation(hwnd).ok_or("not animated")?;
+    if !playing || frame == 0 {
+        return Err(format!("frames did not advance (frame {frame}, playing {playing})"));
+    }
+    pins::test_pause(hwnd);
+    let (paused_at, _) = pins::test_animation(hwnd).ok_or("not animated")?;
+    pump(200);
+    let (still, playing) = pins::test_animation(hwnd).ok_or("not animated")?;
+    if playing || still != paused_at {
+        return Err("pause did not stop the frames".into());
+    }
+    Ok(format!("animated GIF played to frame {frame} and paused"))
 }
 
 /// Annotating a pin with real window messages: Space, toolbar, a drawn

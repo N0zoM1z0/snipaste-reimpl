@@ -52,7 +52,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Select, move, resize from centre / with ratio, clone (Ctrl-drag), copy/paste annotations, free select | centre/ratio/clone/free: Pro | P1–P2 | done (toolbar; tool shortcuts T/B/E, Ctrl+1…9) |
 | | Default annotation tool for snipping | Pro | P2 | open |
 | **Paste sources** | Image, color card, plain text, HTML (text-to-image), file images and paths | | P3 | done (HTML as text until sp-text) |
-| | GIF / APNG animation (play, pause, frame step, speed, loop) | | P3 | open |
+| | GIF / APNG animation (play, pause, frame step, speed, loop) | | P3 | done (GIF, APNG, animated WebP files; 256 MB frame budget; kept across restarts) |
 | | Drag & drop files; web image auto-download | auto-download: Pro | P3 | open |
 | | Paste as image / as plain text into other programs | Pro | P3 | done |
 | **Image windows** | Move, magnetic attach, zoom (wheel, keys, presets, custom), opacity | custom zoom: Pro | P3 | partial (move, zoom, presets, opacity; magnetic attach open) |

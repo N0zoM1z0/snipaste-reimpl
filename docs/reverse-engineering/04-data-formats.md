@@ -121,7 +121,7 @@ Image windows and groups (in the history folder):
 | File | Content |
 |---|---|
 | `groups.sprec` | group index: `"SPGI"`, u32 version 1, QString current id, QString previous id (null if none), u32 count, count × (QString id, QString name) — `sp_pin::groups` |
-| `groups/<id>.sprec` | one group's windows: `"SPPN"`, u32 version 1, u32 count, count × (QByteArray PNG, i32 x, i32 y, f64 zoom, u8 opacity, u32 rotation, 8 bools: flips, invert, grayscale, smoothing, shadow, thumbnail, topmost, QByteArray annotations) — `sp_pin::session` |
+| `groups/<id>.sprec` | one group's windows: `"SPPN"`, u32 version 2, u32 count, count × (QByteArray PNG, i32 x, i32 y, f64 zoom, u8 opacity, u32 rotation, 8 bools: flips, invert, grayscale, smoothing, shadow, thumbnail, topmost, QByteArray annotations, QByteArray animated source file or null; version 1 has no animation field) — `sp_pin::session` |
 | `pins.sprec` | the single-group record of earlier builds; moved into the "Default" group on first start |
 
 Group ids are six characters [A-Z0-9]. Only the current group's windows

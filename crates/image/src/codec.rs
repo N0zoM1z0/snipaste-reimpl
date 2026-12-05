@@ -176,6 +176,75 @@ pub fn decode(bytes: &[u8]) -> Result<Image, CodecError> {
     Image::from_straight_rgba(w, h, img.into_raw()).ok_or_else(|| CodecError("size".into()))
 }
 
+/// The frames of an animated image (each a full, composited canvas) and
+/// how long each is shown.
+#[derive(Clone, Debug)]
+pub struct Animation {
+    pub frames: Vec<(Image, u32)>,
+}
+
+impl Animation {
+    pub fn memory(&self) -> usize {
+        self.frames.iter().map(|(f, _)| f.data().len()).sum()
+    }
+}
+
+/// Decodes an animated GIF, APNG or WebP. `None` for still images, errors,
+/// or when the frames would take more than `budget` bytes of memory.
+/// Delays under 20 ms become 100 ms, as browsers do.
+pub fn decode_animation(bytes: &[u8], budget: usize) -> Option<Animation> {
+    use image::AnimationDecoder;
+    let frames: Box<dyn Iterator<Item = image::ImageResult<image::Frame>>> = if bytes.starts_with(b"GIF8") {
+        Box::new(image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?.into_frames())
+    } else if bytes.starts_with(b"\x89PNG") {
+        let d = image::codecs::png::PngDecoder::new(Cursor::new(bytes)).ok()?;
+        if !d.is_apng().ok()? {
+            return None;
+        }
+        Box::new(d.apng().ok()?.into_frames())
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let d = image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).ok()?;
+        if !d.has_animation() {
+            return None;
+        }
+        Box::new(d.into_frames())
+    } else {
+        return None;
+    };
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for f in frames {
+        let f = f.ok()?;
+        let (n, d) = f.delay().numer_denom_ms();
+        let ms = if d == 0 { 0 } else { n / d };
+        let buf = f.into_buffer();
+        let (w, h) = buf.dimensions();
+        used += w as usize * h as usize * 4;
+        if used > budget {
+            return None;
+        }
+        let img = Image::from_straight_rgba(w, h, buf.into_raw())?.converted(Order::Bgra);
+        out.push((img, if ms < 20 { 100 } else { ms }));
+    }
+    (out.len() > 1).then_some(Animation { frames: out })
+}
+
+/// Encodes frames as an endlessly looping GIF (256 colors per frame).
+pub fn encode_animated_gif(frames: &[(Image, u32)]) -> Result<Vec<u8>, CodecError> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let mut out = Vec::new();
+    {
+        let mut enc = GifEncoder::new_with_speed(&mut out, 10);
+        enc.set_repeat(Repeat::Infinite).map_err(err)?;
+        for (img, ms) in frames {
+            let rgba = img.to_straight_rgba();
+            let buf = image::RgbaImage::from_raw(img.width(), img.height(), rgba).ok_or_else(|| CodecError("size".into()))?;
+            enc.encode_frame(image::Frame::from_parts(buf, 0, 0, image::Delay::from_numer_denom_ms(*ms, 1))).map_err(err)?;
+        }
+    }
+    Ok(out)
+}
+
 /// The DPI stored in a PNG's `pHYs` chunk, if any.
 pub fn png_dpi(bytes: &[u8]) -> Option<f64> {
     let decoder = png::Decoder::new(Cursor::new(bytes));
@@ -236,5 +305,41 @@ mod tests {
         }
         assert_eq!(Format::from_extension("JPG"), Some(Format::Jpeg));
         assert_eq!(Format::from_extension("xyz"), None);
+    }
+
+    #[test]
+    fn animated_gif_frames_and_delays() {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, RgbaImage};
+        let mut gif = Vec::new();
+        {
+            let mut enc = GifEncoder::new(&mut gif);
+            enc.set_repeat(Repeat::Infinite).unwrap();
+            for (i, ms) in [(0u8, 50u32), (1, 10), (2, 200)] {
+                let mut img = RgbaImage::new(8, 6);
+                for p in img.pixels_mut() {
+                    *p = image::Rgba([i * 100, 50, 200 - i * 60, 255]);
+                }
+                enc.encode_frame(Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(ms, 1))).unwrap();
+            }
+        }
+        let a = decode_animation(&gif, 1 << 20).expect("animated");
+        assert_eq!(a.frames.len(), 3);
+        let delays: Vec<u32> = a.frames.iter().map(|(_, d)| *d).collect();
+        assert_eq!(delays, [50, 100, 200], "10 ms is shown as 100 ms");
+        assert_eq!((a.frames[1].0.width(), a.frames[1].0.height()), (8, 6));
+        let c = a.frames[2].0.pixel(3, 3);
+        assert!(c.r.abs_diff(200) <= 8 && c.b.abs_diff(80) <= 8, "{c:?}");
+        assert_eq!(a.memory(), 3 * 8 * 6 * 4);
+        // Over the budget: not animated (shown as a still image instead).
+        assert!(decode_animation(&gif, 300).is_none());
+        // A still PNG is not an animation.
+        let png = encode_png(&sample(), &Default::default()).unwrap();
+        assert!(decode_animation(&png, 1 << 20).is_none());
+        // Our own encoder round-trips.
+        let again = encode_animated_gif(&a.frames).unwrap();
+        let b = decode_animation(&again, 1 << 20).unwrap();
+        assert_eq!(b.frames.len(), 3);
+        assert_eq!(b.frames[2].1, 200);
     }
 }
