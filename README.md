@@ -37,8 +37,10 @@ first.
 
 ## Status
 
-Phase P0 (harness, specifications, baseline) is in progress; see
-[ROADMAP.md](ROADMAP.md).
+Phase P0 (harness, specifications, baseline) is done: the reference is
+surveyed and specified (`docs/reverse-engineering/`), baselined, and an
+oracle runs an isolated copy of it for differential checks. Next is P1, the
+OS-independent core crates. See [ROADMAP.md](ROADMAP.md).
 
 ## Workspace
 
@@ -46,8 +48,8 @@ Phase P0 (harness, specifications, baseline) is in progress; see
 crates/                  sp-* crates (see docs/architecture.md for the plan)
 oracle/                  runs the reference isolated (own window station, own config)
 tools/
-  re/   ida/             reverse-engineering helpers (outputs stay in re-cache/)
-scripts/                 WSL2 wrappers (re-dump, headless IDA)
+  re/  ida/  oracle/     reverse-engineering helpers and oracle scripts (outputs stay in re-cache/)
+scripts/                 WSL2 wrappers (re-dump, headless IDA, oracle runs, gate checks)
 docs/                    architecture, binary inventory, feature inventory, RE specifications
 ```
 
@@ -66,6 +68,7 @@ docs/                    architecture, binary inventory, feature inventory, RE s
 cargo test --workspace                                   # OS-independent crates, any host
 cargo build --release --target x86_64-pc-windows-gnu     # Windows binaries from WSL2
 ./scripts/re-dump.sh                                     # regenerate re-cache/ from the reference install
+./scripts/oracle-run.sh                                  # run tools/oracle/probe.txt against an isolated reference copy
 ```
 
 ## Clean-room boundary

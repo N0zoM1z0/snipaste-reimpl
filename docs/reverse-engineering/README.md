@@ -20,6 +20,8 @@ rules). Everything runs headlessly from WSL2 against the Windows host.
 | [`tools/ida/decompile_all.py`](../../tools/ida/decompile_all.py) | `ida/decomp/`: Hex-Rays output of every non-library function + index |
 | [`tools/ida/query.py`](../../tools/ida/query.py) | offline queries: `str`, `vft`, `fn`, `dec`, `grep` |
 | [`scripts/proc-stats.sh`](../../scripts/proc-stats.sh) | read-only footprint of a running process |
+| [`oracle/`](../../oracle) (`sp-oracle`) + [`scripts/oracle-run.sh`](../../scripts/oracle-run.sh) | private copy of the reference in its own window station, driven by a step script (`tools/oracle/*.txt`); reports in `build/oracle/` |
+| [`scripts/check-inventory.sh`](../../scripts/check-inventory.sh) | gate check: every UI catalog context is mapped in the feature inventory |
 
 ```bash
 ./scripts/re-dump.sh

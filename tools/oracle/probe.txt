@@ -1,0 +1,8 @@
+# Smoke probe of the reference copy: a full-screen snip to a file and to the
+# clipboard. In the private window station the captured pixels are black;
+# the probe checks forwarding, output encoding and clipboard formats.
+snip --full -o "$WORK\out\full.png"
+@wait-file $WORK\out\full.png 15000
+snip --full -o clipboard
+@sleep 1500
+@clipboard $WORK\out\clip-full

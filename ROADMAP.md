@@ -6,18 +6,20 @@ specifications, build OS-independent cores first and test them on Linux
 platform shells, Windows first. Each phase ends with a gate checked by a tool.
 Feature-level status lives in [docs/feature-inventory.md](docs/feature-inventory.md).
 
-## P0 — Harness, specifications and baseline
+## P0 — Harness, specifications and baseline ✔
 
 - [x] Workspace, MIT license, clean-room `.gitignore` (no vendor files, no user data).
 - [x] Pin the reference binaries and third-party components (`docs/binary-inventory.md`).
 - [x] `scripts/re-dump.sh`: Qt resources (embedded docs, shaders), UI string catalogs, settings keys, RTTI classes, imports → `re-cache/`.
 - [x] Headless IDA: analysis, inventory (functions, strings with referencing functions, vftables), full Hex-Rays decompilation; `tools/ida/query.py`.
-- [ ] Specifications: reference architecture, command line, settings, data formats, Pro boundary, snip / annotate / paste behaviour, key bindings.
-- [ ] Feature inventory covering every UI string group, CLI command, setting and `[PRO]` changelog entry.
-- [ ] Baseline numbers (`docs/performance-baseline.md`).
+- [x] Specifications (`docs/reverse-engineering/01…09`): reference architecture, command line, settings, data formats, Pro boundary, snip / annotate / paste behaviour, key bindings.
+- [x] Feature inventory covering every UI string group, CLI command, setting and `[PRO]` changelog entry (`scripts/check-inventory.sh`).
+- [x] Baseline numbers (`docs/performance-baseline.md`): idle 67.5 MB private / 173 modules; snip ready p50 76 ms, p99 206 ms over 2 073 snips.
 - [x] Oracle (`sp-oracle`): a copy of the reference in its own unnamed window station and desktop with its own config (single-instance key differs: it hashes the resolved executable path), CLI steps from a script, private clipboard capture.
 
-**Gate:** the oracle produces a reference screenshot file from `snip --full -o <file>` in isolation, and the feature inventory has no unexplained UI string group.
+**Gate:** the oracle produces a reference screenshot file from `snip --full -o <file>` in isolation (`scripts/oracle-run.sh`) ✔, and the feature inventory has no unexplained UI string group (`scripts/check-inventory.sh`: 52/52) ✔.
+
+Open RE items carried into later phases: item-level layouts of the annotation scene and `.sp0` (P1), per-key defaults (P1), the in-app key table and other encrypted literals (P2).
 
 ## P1 — Core crates (OS-independent)
 
