@@ -37,16 +37,21 @@ first.
 
 ## Status
 
-Phase P0 (harness, specifications, baseline) is done: the reference is
-surveyed and specified (`docs/reverse-engineering/`), baselined, and an
-oracle runs an isolated copy of it for differential checks. Next is P1, the
-OS-independent core crates. See [ROADMAP.md](ROADMAP.md).
+P0 (harness, specifications, baseline) and P1 (OS-independent core crates)
+are done; next is P2, the Windows snipping window. See
+[ROADMAP.md](ROADMAP.md).
 
 ## Workspace
 
 ```text
-crates/                  sp-* crates (see docs/architecture.md for the plan)
-oracle/                  runs the reference isolated (own window station, own config)
+crates/
+  core/      sp-core      geometry, colors and picker formats, Qt-compatible key chords
+  image/     sp-image     premultiplied images: blur, mosaic, shadows, transforms, resampling, codecs
+  paint/     sp-paint     annotation scene, undo/redo, hit testing, CPU renderer
+  formats/   sp-formats   QDataStream primitives, the reference's history/group records
+  settings/  sp-settings  config.ini exactly like QSettings, file-name patterns
+  cli/       sp-cli       the reference command grammar
+oracle/      sp-oracle    runs the reference isolated (own window station, own config)
 tools/
   re/  ida/  oracle/     reverse-engineering helpers and oracle scripts (outputs stay in re-cache/)
 scripts/                 WSL2 wrappers (re-dump, headless IDA, oracle runs, gate checks)

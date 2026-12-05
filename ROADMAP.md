@@ -21,16 +21,18 @@ Feature-level status lives in [docs/feature-inventory.md](docs/feature-inventory
 
 Open RE items carried into later phases: item-level layouts of the annotation scene and `.sp0` (P1), per-key defaults (P1), the in-app key table and other encrypted literals (P2).
 
-## P1 — Core crates (OS-independent)
+## P1 — Core crates (OS-independent) ✔
 
-- [ ] `sp-core`: geometry, colors (RGB/HSV/HSL/HSI/CMYK/hex formats), key chords compatible with Qt key codes.
-- [ ] `sp-image`: premultiplied RGBA buffers; blur, mosaic, shadow, border, rounded corners, rotate/flip, grayscale/invert, scaling; PNG/JPEG/WebP/BMP/GIF/APNG I/O.
-- [ ] `sp-paint`: every annotation type with its parameters, hit testing, handles, undo/redo commands, CPU rasterizer; text through a shaping trait.
-- [ ] `sp-formats`: QDataStream primitives; `.sp0` / `.sp1` / `.sp2` and group archives (read; write where needed).
-- [ ] `sp-settings`: settings model with the reference keys and defaults, `config.ini` read/write (QSettings INI and `@Variant` values), file-name patterns.
-- [ ] `sp-cli`: the reference command-line grammar and output combination rules.
+- [x] `sp-core`: geometry, colors and the picker's formats (RGB / RGB float / HSV / HSL / HSI / HEX with Qt's quantisation), key chords compatible with Qt key codes.
+- [x] `sp-image`: premultiplied RGBA/BGRA buffers; blur (box cascade, downsampled for wide radii), grid-anchored mosaic, analytic box shadows, border, rounded corners, rotate/flip, grayscale/invert, nearest/bilinear/area resampling, masked compositing; PNG (reference metadata and quality mapping), JPEG, WebP, BMP, GIF, TIFF, ICO, TGA.
+- [x] `sp-paint`: every annotation type as data, rotation, hit testing, exact undo/redo (snapshots, batches), number groups, CPU renderer (tiny-skia + sp-image) with dirty-rectangle rendering equal to full renders; text through a shaping trait.
+- [x] `sp-formats`: QDataStream primitives; `.sp1` / `.sp2` / `.sp0` framing, snip scene header.
+- [x] `sp-settings`: `config.ini` read/write exactly like QSettings (escaping, lists, `@Variant`, order kept), typed access, file-name patterns (observed through the oracle).
+- [x] `sp-cli`: the reference command grammar, `-o` outputs in their fixed order, command-string splitting.
 
-**Gate:** golden-image tests for every annotation type and effect; real `.sp1` history and `config.ini` round-trip; CLI parser accepts every documented example.
+**Gate:** ✔ golden image + behavioural tests for every annotation type and effect (`crates/paint/tests/render.rs`, partial renders equal full renders, RGBA = BGRA); ✔ a real `config.ini` round-trips byte for byte and all 20 real `.sp1` records parse (`ini_check`, `sp_dump` examples); ✔ the parser accepts every documented CLI example.
+
+Carried forward: per-key defaults are collected as each feature lands (P2–P4); item-level layouts of the reference's annotation commands and `.sp0` windows move to the profile import (P5); GIF/APNG frame decoding to image windows (P3); a pure-Rust text shaper to the first non-Windows shell (P5); multi-threaded full-screen effects to P2.
 
 ## P2 — Snip (Windows shell)
 

@@ -58,26 +58,44 @@ pub fn blur_region(img: &mut Image, region: Rect, sigma: f32) {
 /// (σ/f stays ≥ 2) and upsampled bilinearly: the result is smooth either
 /// way and the cost drops by f².
 pub fn blurred(img: &Image, region: Rect, sigma: f32) -> Image {
+    blurred_with_origin(img, region, sigma, (0, 0))
+}
+
+fn downsample_factor(sigma: f32) -> u32 {
+    [8u32, 4, 2].into_iter().find(|&f| sigma / f as f32 >= 2.0).unwrap_or(1)
+}
+
+/// How far outside a region [`blurred`] may read (kernel reach plus the
+/// alignment of the downsampling grid).
+pub fn blur_footprint(sigma: f32) -> i32 {
+    blur_reach(sigma) + 2 * downsample_factor(sigma) as i32 + 1
+}
+
+/// Like [`blurred`] with the downsampling grid anchored at `origin` (for a
+/// crop of a larger image, so partial renders equal full ones).
+pub fn blurred_with_origin(img: &Image, region: Rect, sigma: f32, origin: (i32, i32)) -> Image {
     let Some(region) = region.intersect(img.bounds()) else {
         return Image::new(0, 0, img.order());
     };
-    let factor = [8u32, 4, 2].into_iter().find(|&f| sigma / f as f32 >= 2.0).unwrap_or(1);
+    let factor = downsample_factor(sigma);
     if factor > 1 && region.width >= 4 * factor as i32 && region.height >= 4 * factor as i32 {
-        return blurred_downsampled(img, region, sigma, factor);
+        return blurred_downsampled(img, region, sigma, factor, origin);
     }
     blurred_direct(img, region, sigma)
 }
 
-fn blurred_downsampled(img: &Image, region: Rect, sigma: f32, f: u32) -> Image {
+fn blurred_downsampled(img: &Image, region: Rect, sigma: f32, f: u32, origin: (i32, i32)) -> Image {
     use crate::resample::{Filter, resize};
     let reach = blur_reach(sigma);
-    // Window aligned to the factor so the small image maps exactly onto it.
+    // Window aligned to the factor (in absolute coordinates) so the small
+    // image maps exactly onto it.
     let fi = f as i32;
     let win = region.inflate(reach).intersect(img.bounds()).unwrap();
-    let x0 = win.x - win.x.rem_euclid(fi);
-    let y0 = win.y - win.y.rem_euclid(fi);
-    let x1 = (win.right() + fi - 1) / fi * fi;
-    let y1 = (win.bottom() + fi - 1) / fi * fi;
+    let (ox, oy) = (origin.0.rem_euclid(fi), origin.1.rem_euclid(fi));
+    let x0 = win.x - (win.x - ox).rem_euclid(fi);
+    let y0 = win.y - (win.y - oy).rem_euclid(fi);
+    let x1 = x0 + (win.right() - x0 + fi - 1) / fi * fi;
+    let y1 = y0 + (win.bottom() - y0 + fi - 1) / fi * fi;
     let window = Rect::new(x0, y0, x1 - x0, y1 - y0);
     let src = crop_clamped(img, window);
     let small = downsample_box(&src, f);
@@ -266,19 +284,26 @@ pub fn mosaic_region(img: &mut Image, region: Rect, tile: u32) {
 /// A mosaicked copy of `region`: tiles aligned to the image's grid, each the
 /// average of the whole tile (clipped to the image only).
 pub fn mosaicked(img: &Image, region: Rect, tile: u32) -> Image {
+    mosaicked_with_origin(img, region, tile, (0, 0))
+}
+
+/// Like [`mosaicked`], with tile boundaries at `origin + k·tile` (used when
+/// `img` is a crop of a larger image whose grid must be kept).
+pub fn mosaicked_with_origin(img: &Image, region: Rect, tile: u32, origin: (i32, i32)) -> Image {
     let Some(region) = region.intersect(img.bounds()) else {
         return Image::new(0, 0, img.order());
     };
     let t = tile.max(1) as i32;
+    let (ox, oy) = (origin.0.rem_euclid(t), origin.1.rem_euclid(t));
     let mut out = Image::new(region.width as u32, region.height as u32, img.order());
     let bounds = img.bounds();
-    let ty0 = region.y.div_euclid(t);
-    let ty1 = (region.bottom() - 1).div_euclid(t);
-    let tx0 = region.x.div_euclid(t);
-    let tx1 = (region.right() - 1).div_euclid(t);
+    let ty0 = (region.y - oy).div_euclid(t);
+    let ty1 = (region.bottom() - 1 - oy).div_euclid(t);
+    let tx0 = (region.x - ox).div_euclid(t);
+    let tx1 = (region.right() - 1 - ox).div_euclid(t);
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
-            let cell = Rect::new(tx * t, ty * t, t, t).intersect(bounds).unwrap();
+            let Some(cell) = Rect::new(ox + tx * t, oy + ty * t, t, t).intersect(bounds) else { continue };
             let mut sum = [0u32; 4];
             for y in cell.y..cell.bottom() {
                 let row = &img.row(y as u32)[cell.x as usize * 4..cell.right() as usize * 4];

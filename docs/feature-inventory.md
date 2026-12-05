@@ -1,6 +1,8 @@
 # Feature Inventory (parity matrix)
 
-Status of snipaste-reimpl against Snipaste 2.11.2. "Pro" marks features the
+Status of snipaste-reimpl against Snipaste 2.11.2. "core done" means the
+OS-independent part exists and is tested; the feature is complete when its
+platform shell lands. "Pro" marks features the
 reference reserves for its Pro license — ordinary features here
 ([05-pro-features.md](reverse-engineering/05-pro-features.md)). Phase =
 roadmap phase that delivers it. Status: planned / in progress / done (with
@@ -33,20 +35,20 @@ the check that verifies it).
 | | Share button (Windows share panel) | Pro | P4 | planned |
 | | `--hold` annotate-then-output | Pro | P2 | planned |
 | **History** | Snip records, replay with `,` / `.`, max records, unsaved records, clear | | P2 | planned |
-| **Annotation** | Rectangle / ellipse (filled, rotation) | rotation: Pro | P1–P2 | planned |
-| | Rounded rectangle | Pro | P1–P2 | planned |
-| | Line strip / single line / arrow; arrow styles, two-way, reverse | styles: Pro | P1–P2 | planned |
-| | Dashed / dotted pen styles | Pro | P1–P2 | planned |
-| | Pencil with smoothing | | P1–P2 | planned |
-| | Marker pen (freehand, rectangle/ellipse highlight) | ellipse: Pro | P1–P2 | planned |
-| | Mosaic / Gaussian blur (brush, rectangle, ellipse; levels) | ellipse: Pro | P1–P2 | planned |
-| | Text (font, size, bold, italic, outline, stroke color/width, background fill, rotate, scale) | stroke/background: Pro | P1–P2 | planned |
-| | Eraser (brush, rectangle, ellipse, rotatable, re-edit option) | Pro (shapes, rotation) | P1–P2 | planned |
-| | Number markers (start value, ± adjust, groups) | Pro | P1–P2 | planned |
-| | Magnify callout | Pro | P1–P2 | planned |
+| **Annotation** | Rectangle / ellipse (filled, rotation) | rotation: Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Rounded rectangle | Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Line strip / single line / arrow; arrow styles, two-way, reverse | styles: Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Dashed / dotted pen styles | Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Pencil with smoothing | | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Marker pen (freehand, rectangle/ellipse highlight) | ellipse: Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Mosaic / Gaussian blur (brush, rectangle, ellipse; levels) | ellipse: Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Text (font, size, bold, italic, outline, stroke color/width, background fill, rotate, scale) | stroke/background: Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Eraser (brush, rectangle, ellipse, rotatable, re-edit option) | Pro (shapes, rotation) | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Number markers (start value, ± adjust, groups) | Pro | P1–P2 | core done (`sp-paint`); UI P2 |
+| | Magnify callout | Pro | P1–P2 | core done (`sp-paint`); UI P2 |
 | | Palette (size), custom color + alpha, separate colors per shape, pen widths | palette size: Pro | P2 | planned |
-| | Undo/redo incl. moves and rotations; remove all edits | | P1 | planned |
-| | Select, move, resize from centre / with ratio, clone (Ctrl-drag), copy/paste annotations, free select | centre/ratio/clone/free: Pro | P1–P2 | planned |
+| | Undo/redo incl. moves and rotations; remove all edits | | P1 | core done (`Scene`) |
+| | Select, move, resize from centre / with ratio, clone (Ctrl-drag), copy/paste annotations, free select | centre/ratio/clone/free: Pro | P1–P2 | core done (`sp-paint`); UI P2 |
 | | Default annotation tool for snipping | Pro | P2 | planned |
 | **Paste sources** | Image, color card, plain text, HTML (text-to-image), file images and paths | | P3 | planned |
 | | GIF / APNG animation (play, pause, frame step, speed, loop) | | P3 | planned |
@@ -72,13 +74,13 @@ the check that verifies it).
 | | Hot corners, super snip (modifier, actions, blacklist, toggle hotkey) | Pro | P4 | planned |
 | | Whiteboard (color, active screen), transparent whiteboard (click-through) | options: Pro | P4 | planned |
 | | Single instance and CLI forwarding, `--block` | `--block`: Pro | P4 | planned |
-| | Every CLI command of [02-command-line.md](reverse-engineering/02-command-line.md) | bold ones: Pro | P1 (parse), P4 | planned |
+| | Every CLI command of [02-command-line.md](reverse-engineering/02-command-line.md) | bold ones: Pro | P1 (parse), P4 | parsing done (`sp-cli`); execution P4 |
 | | Run on startup (incl. elevated), process priority | | P4 | planned |
 | | Hide windows while a file dialog is open | Pro | P4 | planned |
 | | Theme color (follow system), interface font, language | follow system: Pro | P4 | planned |
 | **Settings** | Preferences window (all tabs), Restore Defaults, open/switch config file | | P4 | planned |
-| | `config.ini` compatible read/write, Advanced Configs | | P1 | planned |
-| | Naming rules (date/time, window title, environment variables) | | P1 | planned |
+| | `config.ini` compatible read/write, Advanced Configs | | P1 | core done (`sp-settings`; real file round-trips byte for byte) |
+| | Naming rules (date/time, window title, environment variables) | | P1 | core done (`pattern::expand`, oracle-verified) |
 | | Custom snip dialog, size/region presets | names/separators: Pro | P2 | planned |
 | | Import of an existing Snipaste profile (config, history, groups) | | P5 | planned |
 | **Not implemented** | Updater, licensing / activation, trial, purchase dialogs, Tencent PC Manager channel, crash reporter, help window (docs are linked instead) | | — | by design |

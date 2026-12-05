@@ -1,0 +1,16 @@
+[package]
+name = "sp-paint"
+description = "Annotation scene for snipaste-reimpl: tools as data, undo/redo, hit testing and a CPU renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sp-core.workspace = true
+sp-image.workspace = true
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[lints]
+workspace = true
