@@ -15,6 +15,7 @@ pub fn main(args: Vec<String>) -> i32 {
     match args.first().map(String::as_str) {
         Some("--bench-capture") => return crate::win::bench::capture(&args[1..]),
         Some("--selftest-snip") => return crate::win::bench::selftest_snip(&args[1..]),
+        Some("--selftest-pin") => return crate::win::bench::selftest_pin(&args[1..]),
         _ => {}
     }
     let inv = match sp_cli::parse(&args) {
@@ -75,6 +76,7 @@ pub fn main(args: Vec<String>) -> i32 {
         app::add_tray(&mut a);
     }
     app::install(a);
+    crate::win::pins::restore_session();
     let mut m = MSG::default();
     unsafe {
         while GetMessageW(&mut m, None, 0, 0).as_bool() {

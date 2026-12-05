@@ -8,6 +8,7 @@ members = [
     "crates/formats",
     "crates/paint",
     "crates/snip",
+    "crates/pin",
     "crates/win",
     "crates/app",
     "oracle",
@@ -28,6 +29,7 @@ sp-image = { path = "crates/image" }
 sp-formats = { path = "crates/formats" }
 sp-paint = { path = "crates/paint" }
 sp-snip = { path = "crates/snip" }
+sp-pin = { path = "crates/pin" }
 sp-win = { path = "crates/win" }
 
 [workspace.lints.rust]

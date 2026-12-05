@@ -250,6 +250,7 @@ dependencies = [
  "sp-formats",
  "sp-image",
  "sp-paint",
+ "sp-pin",
  "sp-settings",
  "sp-snip",
  "sp-win",
@@ -296,6 +297,16 @@ dependencies = [
  "sp-formats",
  "sp-image",
  "tiny-skia",
+]
+
+[[package]]
+name = "sp-pin"
+version = "0.1.0"
+dependencies = [
+ "sp-core",
+ "sp-image",
+ "sp-paint",
+ "sp-snip",
 ]
 
 [[package]]

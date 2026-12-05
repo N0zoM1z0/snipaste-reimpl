@@ -16,6 +16,7 @@ sp-core.workspace = true
 sp-image.workspace = true
 sp-paint.workspace = true
 sp-snip.workspace = true
+sp-pin.workspace = true
 sp-settings.workspace = true
 sp-cli.workspace = true
 sp-formats.workspace = true

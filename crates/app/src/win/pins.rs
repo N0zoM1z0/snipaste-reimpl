@@ -1,16 +1,707 @@
-//! Image windows (pins). Filled in by P3.
+//! Image windows (pins) on Windows: layered windows showing `sp_pin::Pin`
+//! frames, paste from the clipboard, close/recover, hide/show, session
+//! restore.
 
-use sp_image::Image;
-use windows::Win32::Foundation::HWND;
+use std::cell::RefCell;
+use std::mem::size_of;
 
-use crate::win::app::Global;
+use sp_core::{Point, Rect, Rgba};
+use sp_image::{Image, Order};
+use sp_pin::{Background, Pin, PinEffect, Source};
+use sp_snip::{Button, Input, Key};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
+    DeleteObject, GetDC, ReleaseDC, ScreenToClient, SelectObject,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
 
-pub fn is_pin(_h: HWND) -> bool {
-    false
+use crate::win::app::{Global, with_app};
+use crate::win::{keys, output};
+
+struct PinWin {
+    hwnd: HWND,
+    pin: Pin,
 }
 
-pub fn on_global(_g: Global) {}
+#[derive(Default)]
+struct Pins {
+    shown: Vec<PinWin>,
+    /// Closed pins that pasting brings back (newest last).
+    closed: Vec<Pin>,
+    hidden: bool,
+    class_registered: bool,
+}
 
-pub fn paste_command(_p: sp_cli::PasteArgs) {}
+thread_local! {
+    static PINS: RefCell<Pins> = RefCell::new(Pins::default());
+}
 
-pub fn pin_image(_img: Image, _at: Option<sp_core::Point>) {}
+fn with_pins<R>(f: impl FnOnce(&mut Pins) -> R) -> Option<R> {
+    PINS.with(|p| p.try_borrow_mut().ok().map(|mut g| f(&mut g)))
+}
+
+pub fn is_pin(h: HWND) -> bool {
+    with_pins(|p| p.shown.iter().any(|w| w.hwnd == h)).unwrap_or(false)
+}
+
+fn max_closed() -> usize {
+    with_app(|a| a.cfg.settings.int("Paste/max_hidden", 1).clamp(0, 100) as usize).unwrap_or(1)
+}
+
+fn register_class() {
+    let done = with_pins(|p| std::mem::replace(&mut p.class_registered, true)).unwrap_or(true);
+    if done {
+        return;
+    }
+    unsafe {
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        let class = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(pin_proc),
+            hInstance: inst.into(),
+            lpszClassName: w!("SnipasteReimplPaster"),
+            hCursor: LoadCursorW(None, IDC_SIZEALL).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+    }
+}
+
+/// Pushes a pin's frame to its layered window.
+fn present(hwnd: HWND, pin: &Pin) {
+    let frame = with_app(|a| pin.frame(&a.shaper)).unwrap_or_else(|| pin.frame(&sp_paint::text::BoxShaper));
+    let (w, h) = (frame.width(), frame.height());
+    unsafe {
+        let screen = GetDC(HWND::default());
+        let mem = CreateCompatibleDC(screen);
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        if let Ok(bmp) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            std::ptr::copy_nonoverlapping(frame.data().as_ptr(), bits as *mut u8, frame.data().len());
+            let old = SelectObject(mem, bmp);
+            let pos = POINT { x: pin.pos.x, y: pin.pos.y };
+            let size = SIZE { cx: w as i32, cy: h as i32 };
+            let src = POINT::default();
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: pin.opacity, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let _ = UpdateLayeredWindow(hwnd, screen, Some(&pos), Some(&size), mem, Some(&src), windows::Win32::Foundation::COLORREF(0), Some(&blend), ULW_ALPHA);
+            SelectObject(mem, old);
+            let _ = DeleteObject(bmp);
+        }
+        let _ = DeleteDC(mem);
+        ReleaseDC(HWND::default(), screen);
+    }
+}
+
+fn create_window(pin: Pin) -> HWND {
+    register_class();
+    let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+    if pin.topmost {
+        ex |= WS_EX_TOPMOST;
+    }
+    if pin.click_through {
+        ex |= WS_EX_TRANSPARENT;
+    }
+    let hwnd = unsafe {
+        CreateWindowExW(ex, w!("SnipasteReimplPaster"), w!("Paster - snipaste-reimpl"), WS_POPUP, pin.pos.x, pin.pos.y, 1, 1, None, None, GetModuleHandleW(None).unwrap_or_default(), None)
+            .unwrap_or_default()
+    };
+    if hwnd.is_invalid() {
+        return hwnd;
+    }
+    present(hwnd, &pin);
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    with_pins(|p| p.shown.push(PinWin { hwnd, pin }));
+    hwnd
+}
+
+/// Pins an image. `at` is the top-left of the image (not the window) in
+/// screen coordinates; without it the image is centred on the cursor.
+pub fn pin_image(img: Image, at: Option<Point>) {
+    pin_with_source(img, Source::Snip, at);
+}
+
+fn pin_with_source(img: Image, source: Source, at: Option<Point>) {
+    let (theme, scale, shadow, smooth, opacity) = with_app(|a| {
+        let s = &a.cfg.settings;
+        (a.cfg.theme(), 1.0f32, s.bool("Paste/show_shadow", true), s.bool("Paste/smooth_scaling", true), s.int("Paste/default_opacity", 100).clamp(10, 100))
+    })
+    .unwrap_or((Rgba::rgb(30, 144, 255), 1.0, true, true, 100));
+    let mut pin = Pin::new(img, source, Point::new(0, 0));
+    pin.theme = theme;
+    pin.scale = scale;
+    pin.shadow = shadow;
+    pin.smooth = smooth;
+    pin.opacity = (opacity * 255 / 100) as u8;
+    let m = pin.margin();
+    let (w, h) = pin.view_size();
+    pin.pos = match at {
+        Some(p) => Point::new(p.x - m, p.y - m),
+        None => {
+            let mut c = POINT::default();
+            unsafe {
+                let _ = GetCursorPos(&mut c);
+            }
+            Point::new(c.x - w as i32 / 2 - m, c.y - h as i32 / 2 - m)
+        }
+    };
+    if with_pins(|p| p.hidden).unwrap_or(false) {
+        set_hidden(false);
+    }
+    create_window(pin);
+    save_session();
+}
+
+/// The paste command / hotkey.
+pub fn paste_clipboard() {
+    // A closed pin comes back first.
+    if let Some(pin) = with_pins(|p| p.closed.pop()).flatten() {
+        create_window(pin);
+        return;
+    }
+    let owner = with_app(|a| a.msg).unwrap_or_default();
+    let Some(content) = sp_win::clipboard::read(owner) else { return };
+    match content {
+        sp_win::clipboard::Content::Image(bytes) => {
+            if let Ok(img) = sp_image::codec::decode(&bytes) {
+                pin_with_source(img.converted(Order::Bgra), Source::Image, None);
+            }
+        }
+        sp_win::clipboard::Content::Files(files) => {
+            let never_paths = with_app(|a| a.cfg.settings.bool("Paste/do_not_paste_file_path", false)).unwrap_or(false);
+            let mut any = false;
+            for f in &files {
+                if let Some(img) = std::fs::read(f).ok().and_then(|b| sp_image::codec::decode(&b).ok()) {
+                    pin_with_source(img.converted(Order::Bgra), Source::File(f.clone()), None);
+                    any = true;
+                }
+            }
+            if !any && !never_paths {
+                let text = files.join("\n");
+                pin_text(&text, Source::Text(text.clone()));
+            }
+        }
+        sp_win::clipboard::Content::Html(html) => {
+            let text = html_to_text(&html);
+            pin_text(&text, Source::Html(html));
+        }
+        sp_win::clipboard::Content::Text(text) => {
+            if let Some(c) = Rgba::parse_loose(&text) {
+                pin_with_source(color_card(c), Source::Color(c), None);
+            } else {
+                pin_text(text.trim(), Source::Text(text.clone()));
+            }
+        }
+    }
+}
+
+/// `paste --plain/--html/--files/--clipboard [--pos X Y]`.
+pub fn paste_command(p: sp_cli::PasteArgs) {
+    let at = p.pos.map(|(x, y)| Point::new(x, y));
+    match p.source {
+        sp_cli::PasteSource::Clipboard => paste_clipboard(),
+        sp_cli::PasteSource::Plain(t) => pin_text_at(&t, Source::Text(t.clone()), at),
+        sp_cli::PasteSource::Html(h) => pin_text_at(&html_to_text(&h), Source::Html(h.clone()), at),
+        sp_cli::PasteSource::Files(files) => {
+            for f in files {
+                if let Some(img) = std::fs::read(&f).ok().and_then(|b| sp_image::codec::decode(&b).ok()) {
+                    pin_with_source(img.converted(Order::Bgra), Source::File(f), at);
+                }
+            }
+        }
+    }
+}
+
+fn pin_text(text: &str, source: Source) {
+    pin_text_at(text, source, None);
+}
+
+fn pin_text_at(text: &str, source: Source, at: Option<Point>) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let img = with_app(|a| crate::textimg::render(text, &a.cfg, &a.shaper)).unwrap_or_else(|| Image::new(1, 1, Order::Bgra));
+    pin_with_source(img, source, at);
+}
+
+/// Very small HTML → text conversion (tags removed, entities decoded,
+/// block elements as line breaks). Rich HTML rendering is `sp-text`'s job.
+pub fn html_to_text(html: &str) -> String {
+    // The clipboard's "HTML Format" carries a header; keep the fragment.
+    let body = match (html.find("<!--StartFragment-->"), html.find("<!--EndFragment-->")) {
+        (Some(a), Some(b)) if b > a => &html[a + 20..b],
+        _ => html,
+    };
+    crate::textimg::strip_html(body)
+}
+
+fn color_card(c: Rgba) -> Image {
+    let mut img = Image::filled(200, 120, Order::Bgra, Rgba::WHITE);
+    let swatch = Image::filled(200, 80, Order::Bgra, c);
+    img.paste(&swatch, 0, 0);
+    let text = format!("{}  {}", c.format(sp_core::ColorFormat::Hex), c.format(sp_core::ColorFormat::Rgb));
+    with_app(|a| {
+        let r = Rect::new(0, 80, 200, 40);
+        sp_snip::snipper::draw_label(&mut img, r, &text, 14.0, Rgba::BLACK, Rgba::WHITE, &a.shaper);
+    });
+    img
+}
+
+fn set_hidden(hidden: bool) {
+    let hwnds: Vec<HWND> = with_pins(|p| {
+        p.hidden = hidden;
+        p.shown.iter().map(|w| w.hwnd).collect()
+    })
+    .unwrap_or_default();
+    for h in hwnds {
+        unsafe {
+            let _ = ShowWindow(h, if hidden { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        }
+    }
+}
+
+pub fn on_global(g: Global) {
+    match g {
+        Global::Paste => paste_clipboard(),
+        Global::HideShow => {
+            let h = with_pins(|p| p.hidden).unwrap_or(false);
+            set_hidden(!h);
+        }
+        _ => {}
+    }
+}
+
+/// Makes every pin clickable again (`no-click-through`).
+pub fn clear_click_through() {
+    let hwnds: Vec<HWND> = with_pins(|p| {
+        p.shown.iter_mut().filter(|w| w.pin.click_through).map(|w| {
+            w.pin.click_through = false;
+            w.hwnd
+        }).collect()
+    })
+    .unwrap_or_default();
+    for h in hwnds {
+        unsafe {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_TRANSPARENT.0 as isize));
+        }
+    }
+}
+
+/// Toggles click-through of the pin under the cursor (or clears all).
+pub fn toggle_click_through_at_cursor() {
+    let mut c = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut c);
+    }
+    let hit = with_pins(|p| p.shown.iter().rev().find(|w| w.pin.window_rect().contains(Point::new(c.x, c.y))).map(|w| w.hwnd)).flatten();
+    match hit {
+        Some(h) => {
+            let on = with_pins(|p| {
+                p.shown.iter_mut().find(|w| w.hwnd == h).map(|w| {
+                    w.pin.click_through = !w.pin.click_through;
+                    w.pin.click_through
+                })
+            })
+            .flatten()
+            .unwrap_or(false);
+            unsafe {
+                let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                let t = WS_EX_TRANSPARENT.0 as isize;
+                SetWindowLongPtrW(h, GWL_EXSTYLE, if on { ex | t } else { ex & !t });
+            }
+        }
+        None => clear_click_through(),
+    }
+}
+
+fn redraw(hwnd: HWND) {
+    // Present outside the registry borrow: rendering may need the app state.
+    let pin = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| snapshot(&w.pin))).flatten();
+    if let Some(pin) = pin {
+        present(hwnd, &pin);
+    }
+}
+
+/// A cheap copy of a pin for rendering (the image is shared by cloning once).
+fn snapshot(p: &Pin) -> Pin {
+    let mut c = Pin::new(p.image.clone(), p.source.clone(), p.pos);
+    c.scene = p.scene.clone();
+    c.zoom = p.zoom;
+    c.opacity = p.opacity;
+    c.rotation = p.rotation;
+    c.flip_h = p.flip_h;
+    c.flip_v = p.flip_v;
+    c.inverted = p.inverted;
+    c.grayscale = p.grayscale;
+    c.smooth = p.smooth;
+    c.shadow = p.shadow;
+    c.thumbnail = p.thumbnail;
+    c.click_through = p.click_through;
+    c.topmost = p.topmost;
+    c.background = p.background;
+    c.scale = p.scale;
+    c.theme = p.theme;
+    c.active = p.active;
+    c
+}
+
+fn handle(hwnd: HWND, input: Input) {
+    let fx = with_pins(|p| p.shown.iter_mut().find(|w| w.hwnd == hwnd).map(|w| w.pin.handle(input))).flatten().unwrap_or_default();
+    run_effects(hwnd, fx);
+}
+
+fn content_of(hwnd: HWND) -> Option<Image> {
+    let pin = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| snapshot(&w.pin))).flatten()?;
+    with_app(|a| pin.content(&a.shaper))
+}
+
+fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
+    for e in fx {
+        match e {
+            PinEffect::Redraw | PinEffect::Moved => redraw(hwnd),
+            PinEffect::BeginDrag => unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                // After the modal move loop, record where the window ended up.
+                let mut r = windows::Win32::Foundation::RECT::default();
+                if GetWindowRect(hwnd, &mut r).is_ok() {
+                    with_pins(|p| {
+                        if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                            w.pin.pos = Point::new(r.left, r.top);
+                        }
+                    });
+                }
+            },
+            PinEffect::Close => close(hwnd, false),
+            PinEffect::Destroy => close(hwnd, true),
+            PinEffect::Copy | PinEffect::CopyUnscaled => {
+                if let Some(img) = content_of(hwnd) {
+                    output::copy(&img);
+                }
+            }
+            PinEffect::CopyText(t) => {
+                let owner = with_app(|a| a.msg).unwrap_or_default();
+                sp_win::clipboard::set_text(owner, &t);
+            }
+            PinEffect::Save | PinEffect::QuickSave | PinEffect::Print => {
+                if let Some(img) = content_of(hwnd) {
+                    let kind = match e {
+                        PinEffect::Save => sp_snip::OutputKind::Save,
+                        PinEffect::QuickSave => sp_snip::OutputKind::QuickSave,
+                        _ => sp_snip::OutputKind::Print,
+                    };
+                    output::perform(kind, img, &output::Context { title: String::new(), dpi: 96.0, origin: None });
+                }
+            }
+            PinEffect::ReplaceFromClipboard => {
+                let owner = with_app(|a| a.msg).unwrap_or_default();
+                if let Some(sp_win::clipboard::Content::Image(b)) = sp_win::clipboard::read(owner) {
+                    if let Ok(img) = sp_image::codec::decode(&b) {
+                        with_pins(|p| {
+                            if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                                w.pin.image = img.converted(Order::Bgra);
+                                w.pin.scene.clear_all();
+                            }
+                        });
+                        redraw(hwnd);
+                    }
+                }
+            }
+            PinEffect::Menu(p) => menu(hwnd, p),
+            PinEffect::Annotate => {}
+        }
+    }
+}
+
+fn close(hwnd: HWND, destroy: bool) {
+    let max = max_closed();
+    let pin = with_pins(|p| {
+        let i = p.shown.iter().position(|w| w.hwnd == hwnd)?;
+        Some(p.shown.remove(i).pin)
+    })
+    .flatten();
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
+    if let (Some(pin), false) = (pin, destroy) {
+        with_pins(|p| {
+            p.closed.push(pin);
+            while p.closed.len() > max {
+                p.closed.remove(0);
+            }
+        });
+    }
+    save_session();
+}
+
+fn menu(hwnd: HWND, at: Point) {
+    let Some((shadow, smooth, topmost, inverted, gray)) =
+        with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| (w.pin.shadow, w.pin.smooth, w.pin.topmost, w.pin.inverted, w.pin.grayscale))).flatten()
+    else {
+        return;
+    };
+    let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
+    unsafe {
+        let Ok(m) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(m, MF_STRING, 1, w!("Copy\tCtrl+C"));
+        let _ = AppendMenuW(m, MF_STRING, 2, w!("Save image as...\tCtrl+S"));
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        let zoom = CreatePopupMenu().unwrap_or_default();
+        for (id, label) in [(30, w!("33.3%")), (31, w!("50%")), (32, w!("100%")), (33, w!("200%"))] {
+            let _ = AppendMenuW(zoom, MF_STRING, id, label);
+        }
+        let _ = AppendMenuW(m, MF_POPUP, zoom.0 as usize, w!("Zoom"));
+        let opacity = CreatePopupMenu().unwrap_or_default();
+        for (id, label) in [(40, w!("100%")), (41, w!("80%")), (42, w!("60%")), (43, w!("40%"))] {
+            let _ = AppendMenuW(opacity, MF_STRING, id, label);
+        }
+        let _ = AppendMenuW(m, MF_POPUP, opacity.0 as usize, w!("Opacity"));
+        let process = CreatePopupMenu().unwrap_or_default();
+        let _ = AppendMenuW(process, MF_STRING, 50, w!("Rotate left\t1"));
+        let _ = AppendMenuW(process, MF_STRING, 51, w!("Rotate right\t2"));
+        let _ = AppendMenuW(process, MF_STRING, 52, w!("Horizontal flip\t3"));
+        let _ = AppendMenuW(process, MF_STRING, 53, w!("Vertical flip\t4"));
+        let _ = AppendMenuW(process, MF_STRING | check(gray), 54, w!("Grayscale\t5"));
+        let _ = AppendMenuW(process, MF_STRING | check(inverted), 55, w!("Invert color\t6"));
+        let _ = AppendMenuW(m, MF_POPUP, process.0 as usize, w!("Image processing"));
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(m, MF_STRING | check(shadow), 60, w!("Shadow"));
+        let _ = AppendMenuW(m, MF_STRING | check(smooth), 61, w!("Smoothing"));
+        let _ = AppendMenuW(m, MF_STRING | check(topmost), 62, w!("Stay on top"));
+        let _ = AppendMenuW(m, MF_STRING, 63, w!("Mouse click-through"));
+        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(m, MF_STRING, 70, w!("Close\tEsc"));
+        let _ = AppendMenuW(m, MF_STRING, 71, w!("Destroy\tShift+Esc"));
+        let mut pt = POINT { x: at.x, y: at.y };
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
+        let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None).0;
+        let _ = DestroyMenu(m);
+        let key = |k: char| handle(hwnd, Input::KeyDown(Key::Char(k), sp_snip::Mods::NONE));
+        match cmd {
+            1 => run_effects(hwnd, vec![PinEffect::Copy]),
+            2 => run_effects(hwnd, vec![PinEffect::Save]),
+            30..=33 => {
+                let z = [0.333, 0.5, 1.0, 2.0][(cmd - 30) as usize];
+                with_pins(|p| {
+                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                        w.pin.zoom = z;
+                    }
+                });
+                redraw(hwnd);
+            }
+            40..=43 => {
+                let o = [255u8, 204, 153, 102][(cmd - 40) as usize];
+                with_pins(|p| {
+                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                        w.pin.opacity = o;
+                    }
+                });
+                redraw(hwnd);
+            }
+            50 => key('1'),
+            51 => key('2'),
+            52 => key('3'),
+            53 => key('4'),
+            54 => key('5'),
+            55 => key('6'),
+            60..=62 => {
+                with_pins(|p| {
+                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                        match cmd {
+                            60 => w.pin.shadow = !w.pin.shadow,
+                            61 => w.pin.smooth = !w.pin.smooth,
+                            _ => w.pin.topmost = !w.pin.topmost,
+                        }
+                    }
+                });
+                if cmd == 62 {
+                    let top = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| w.pin.topmost)).flatten().unwrap_or(true);
+                    let _ = SetWindowPos(hwnd, if top { HWND_TOPMOST } else { HWND_NOTOPMOST }, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                redraw(hwnd);
+            }
+            63 => {
+                with_pins(|p| {
+                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                        w.pin.click_through = true;
+                    }
+                });
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT.0 as isize);
+            }
+            70 => close(hwnd, false),
+            71 => close(hwnd, true),
+            _ => {}
+        }
+    }
+}
+
+fn local_pt(lp: LPARAM) -> sp_paint::Pt {
+    sp_paint::Pt::new((lp.0 & 0xFFFF) as i16 as f32, ((lp.0 >> 16) & 0xFFFF) as i16 as f32)
+}
+
+unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let mods = |wp: WPARAM| sp_snip::Mods { shift: wp.0 & 0x4 != 0, ctrl: wp.0 & 0x8 != 0, alt: keys::down(0x12), win: false };
+    match msg {
+        WM_LBUTTONDOWN => {
+            unsafe {
+                let _ = SetFocus(hwnd);
+            }
+            handle(hwnd, Input::Down(local_pt(lp), Button::Left, mods(wp)));
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK | WM_NCLBUTTONDBLCLK => {
+            handle(hwnd, Input::DoubleClick(local_pt(lp), Button::Left, keys::mods()));
+            LRESULT(0)
+        }
+        WM_MBUTTONDOWN => {
+            handle(hwnd, Input::Down(local_pt(lp), Button::Middle, mods(wp)));
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            handle(hwnd, Input::Down(local_pt(lp), Button::Right, mods(wp)));
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
+            let mut p = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut p);
+            }
+            handle(hwnd, Input::Wheel(sp_paint::Pt::new(p.x as f32, p.y as f32), delta, mods(wp)));
+            LRESULT(0)
+        }
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if let Some(k) = keys::key(wp.0 as u32) {
+                handle(hwnd, Input::KeyDown(k, keys::mods()));
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            let active = (wp.0 & 0xFFFF) != 0;
+            with_pins(|p| {
+                if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                    w.pin.active = active;
+                }
+            });
+            redraw(hwnd);
+            LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            save_session();
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+// ---- session restore ----
+
+const SESSION_MAGIC: &[u8; 4] = b"SPPN";
+
+fn session_path() -> Option<std::path::PathBuf> {
+    with_app(|a| if a.test_mode || !a.cfg.settings.bool("auto_backup", true) { None } else { Some(a.cfg.history_dir().join("pins.sprec")) }).flatten()
+}
+
+/// Writes all shown pins (image, position, view state, annotations).
+pub fn save_session() {
+    let Some(path) = session_path() else { return };
+    let pins: Vec<Pin> = with_pins(|p| p.shown.iter().map(|w| snapshot(&w.pin)).collect()).unwrap_or_default();
+    std::thread::spawn(move || {
+        use sp_formats::datastream::Writer;
+        let mut w = Writer::new();
+        w.buf.extend_from_slice(SESSION_MAGIC);
+        w.u32(1).u32(pins.len() as u32);
+        for p in &pins {
+            let png = sp_image::codec::encode_png(&p.image, &sp_image::codec::PngOptions { compression: sp_image::codec::PngCompression::Fast, drop_opaque_alpha: false, ..Default::default() })
+                .unwrap_or_default();
+            w.qbytearray(Some(&png)).i32(p.pos.x).i32(p.pos.y).f64(f64::from(p.zoom)).u8(p.opacity).u32(p.rotation);
+            w.bool(p.flip_h).bool(p.flip_v).bool(p.inverted).bool(p.grayscale).bool(p.smooth).bool(p.shadow).bool(p.thumbnail).bool(p.topmost);
+            w.qbytearray(Some(&sp_paint::codec::encode(p.scene.items().map(|(_, i)| i))));
+        }
+        if let Some(d) = path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, &w.buf).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    });
+}
+
+/// Re-creates the pins of the last session.
+pub fn restore_session() {
+    use sp_formats::datastream::Reader;
+    let Some(path) = session_path() else { return };
+    let Ok(data) = std::fs::read(&path) else { return };
+    if data.get(..4) != Some(SESSION_MAGIC.as_slice()) {
+        return;
+    }
+    let mut r = Reader::new(&data[4..]);
+    let parse = |r: &mut Reader| -> Option<Pin> {
+        let png = r.qbytearray().ok()??;
+        let img = sp_image::codec::decode(png).ok()?.converted(Order::Bgra);
+        let mut p = Pin::new(img, Source::Image, Point::new(r.i32().ok()?, r.i32().ok()?));
+        p.zoom = r.f64().ok()? as f32;
+        p.opacity = r.u8().ok()?;
+        p.rotation = r.u32().ok()?;
+        p.flip_h = r.bool().ok()?;
+        p.flip_v = r.bool().ok()?;
+        p.inverted = r.bool().ok()?;
+        p.grayscale = r.bool().ok()?;
+        p.smooth = r.bool().ok()?;
+        p.shadow = r.bool().ok()?;
+        p.thumbnail = r.bool().ok()?;
+        p.topmost = r.bool().ok()?;
+        for it in sp_paint::codec::decode(r.qbytearray().ok()??).ok()? {
+            p.scene.add(it);
+        }
+        p.background = Background::Transparent;
+        p.theme = with_app(|a| a.cfg.theme()).unwrap_or(p.theme);
+        Some(p)
+    };
+    if r.u32().ok() != Some(1) {
+        return;
+    }
+    let n = r.u32().unwrap_or(0);
+    for _ in 0..n {
+        match parse(&mut r) {
+            Some(p) => {
+                create_window(p);
+            }
+            None => break,
+        }
+    }
+}
+
+// ---- self-test helpers ----
+
+pub fn test_state() -> Vec<(HWND, Rect, f32, u32)> {
+    with_pins(|p| p.shown.iter().map(|w| (w.hwnd, w.pin.window_rect(), w.pin.zoom, w.pin.rotation)).collect()).unwrap_or_default()
+}
+
+pub fn test_closed() -> usize {
+    with_pins(|p| p.closed.len()).unwrap_or(0)
+}
+
+pub fn test_input(hwnd: HWND, input: Input) {
+    handle(hwnd, input);
+}

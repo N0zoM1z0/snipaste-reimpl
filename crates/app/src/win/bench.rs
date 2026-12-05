@@ -103,6 +103,110 @@ fn lp(x: i32, y: i32) -> LPARAM {
     LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize))
 }
 
+/// Pins on a hidden desktop: zoom, rotate, close/recover, destroy, text pins.
+pub fn selftest_pin(_args: &[String]) -> i32 {
+    let handle = std::thread::spawn(move || -> Result<String, String> {
+        unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-pin-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None)
+                .map_err(|e| format!("CreateDesktopW: {e}"))?;
+            SetThreadDesktop(desk).map_err(|e| format!("SetThreadDesktop: {e}"))?;
+            let r = run_pin_selftest();
+            let _ = CloseDesktop(desk);
+            r
+        }
+    });
+    match handle.join() {
+        Ok(Ok(report)) => {
+            println!("{report}");
+            0
+        }
+        Ok(Err(e)) => {
+            eprintln!("selftest failed: {e}");
+            1
+        }
+        Err(_) => {
+            eprintln!("selftest panicked");
+            1
+        }
+    }
+}
+
+fn run_pin_selftest() -> Result<String, String> {
+    use crate::win::app::{self, App};
+    use crate::win::pins;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, WM_KEYDOWN, WM_MOUSEWHEEL};
+    let (msg, snip_hwnd) = app::create_windows().map_err(|e| e.to_string())?;
+    let cfg = crate::config::Config { settings: sp_settings::Settings::in_memory(), app_dir: std::env::temp_dir() };
+    app::install(App {
+        cfg,
+        msg,
+        snip_hwnd,
+        shaper: GdiShaper::default(),
+        snip: None,
+        hotkeys: Vec::new(),
+        cmds: None,
+        recent_areas: Vec::new(),
+        history_pos: None,
+        test_mode: true,
+        tray_added: false,
+        dupl: None,
+    });
+    let mut img = Image::new(200, 100, Order::Bgra);
+    for y in 0..100 {
+        for x in 0..200 {
+            img.set_pixel(x, y, Rgba::rgb(x as u8, y as u8 * 2, 90));
+        }
+    }
+    pins::pin_image(img, Some(Point::new(300, 200)));
+    let state = pins::test_state();
+    let (hwnd, rect, _, _) = *state.first().ok_or("no pin window")?;
+    let real = |h: HWND| unsafe {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(h, &mut r);
+        Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+    };
+    if real(hwnd) != rect {
+        return Err(format!("window {:?} != pin {:?}", real(hwnd), rect));
+    }
+    // Wheel up over the pin's centre (screen coordinates in lParam).
+    let c = (rect.x + rect.width / 2, rect.y + rect.height / 2);
+    unsafe {
+        SendMessageW(hwnd, WM_MOUSEWHEEL, WPARAM((120usize) << 16), lp(c.0, c.1));
+    }
+    let (_, r2, zoom, _) = pins::test_state()[0];
+    if zoom <= 1.0 || real(hwnd) != r2 {
+        return Err(format!("zoom {zoom}, window {:?} vs {:?}", real(hwnd), r2));
+    }
+    unsafe {
+        SendMessageW(hwnd, WM_KEYDOWN, WPARAM(0x32), LPARAM(0)); // '2' rotates right
+    }
+    let (_, r3, _, rot) = pins::test_state()[0];
+    if rot != 1 || r3.width >= r3.height {
+        return Err(format!("rotation {rot}, rect {r3:?}"));
+    }
+    unsafe {
+        SendMessageW(hwnd, WM_KEYDOWN, WPARAM(0x1B), LPARAM(0)); // Esc closes
+    }
+    let gone = unsafe { !IsWindow(hwnd).as_bool() };
+    if !gone || pins::test_closed() != 1 || !pins::test_state().is_empty() {
+        return Err("Esc did not close the pin into the recoverable list".into());
+    }
+    pins::paste_clipboard(); // brings the closed pin back, without touching the clipboard
+    let back = pins::test_state();
+    if back.len() != 1 || back[0].3 != 1 {
+        return Err("closed pin not recovered with its state".into());
+    }
+    pins::test_input(back[0].0, sp_snip::Input::KeyDown(sp_snip::Key::Esc, sp_snip::Mods::SHIFT));
+    if !pins::test_state().is_empty() || pins::test_closed() != 0 {
+        return Err("Shift+Esc did not destroy the pin".into());
+    }
+    pins::paste_command(sp_cli::PasteArgs { source: sp_cli::PasteSource::Plain("Hello 截图\nsecond line".into()), pos: Some((100, 100)) });
+    let text = pins::test_state();
+    let tr = text.first().ok_or("text pin missing")?.1;
+    Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}", tr.width, tr.height))
+}
+
 /// Drives the real snipping window on a hidden desktop and checks a Quick Save.
 pub fn selftest_snip(args: &[String]) -> i32 {
     let Some(out_dir) = args.first().cloned() else {

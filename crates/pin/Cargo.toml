@@ -1,0 +1,17 @@
+[package]
+name = "sp-pin"
+description = "Image windows (pins) as OS-independent state: transforms, zoom, opacity, thumbnail, shadow, input handling"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sp-core.workspace = true
+sp-image.workspace = true
+sp-paint.workspace = true
+sp-snip.workspace = true
+
+[lints]
+workspace = true

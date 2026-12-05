@@ -144,3 +144,95 @@ pub fn get_text(owner: HWND) -> Option<String> {
 pub fn get_png(owner: HWND) -> Option<Vec<u8>> {
     get(owner, png_format())
 }
+
+/// A packed DIB (CF_DIB / CF_DIBV5) as a BMP file, for decoders.
+pub fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    if dib.len() < 40 {
+        return None;
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().ok()?);
+    let bit_count = u16::from_le_bytes(dib[14..16].try_into().ok()?);
+    let compression = u32::from_le_bytes(dib[16..20].try_into().ok()?);
+    let colors_used = u32::from_le_bytes(dib[32..36].try_into().ok()?);
+    let masks = if compression == 3 && header_size == 40 { 12 } else { 0 };
+    let entries = if bit_count <= 8 && colors_used == 0 { 1u32 << bit_count } else { colors_used };
+    let offset = 14 + header_size + masks + entries * 4;
+    let mut out = Vec::with_capacity(dib.len() + 14);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&((dib.len() + 14) as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&offset.to_le_bytes());
+    out.extend_from_slice(dib);
+    Some(out)
+}
+
+/// What the clipboard holds, in order of preference.
+pub enum Content {
+    /// Encoded image bytes (PNG or BMP).
+    Image(Vec<u8>),
+    Files(Vec<String>),
+    Html(String),
+    Text(String),
+}
+
+/// Reads the clipboard as the paste function sees it.
+pub fn read(owner: HWND) -> Option<Content> {
+    if let Some(png) = get_png(owner) {
+        return Some(Content::Image(png));
+    }
+    if let Some(files) = get_files(owner) {
+        return Some(Content::Files(files));
+    }
+    for f in [CF_DIBV5, CF_DIB] {
+        if let Some(bmp) = get(owner, f).and_then(|d| dib_to_bmp(&d)) {
+            return Some(Content::Image(bmp));
+        }
+    }
+    if let Some(h) = get(owner, html_format()) {
+        let s = String::from_utf8_lossy(&h).into_owned();
+        if let Some(text) = get_text(owner) {
+            // Keep the HTML for later rendering, but plain text is always available.
+            let _ = text;
+        }
+        return Some(Content::Html(s));
+    }
+    get_text(owner).map(Content::Text)
+}
+
+/// Files copied in Explorer (CF_HDROP).
+pub fn get_files(owner: HWND) -> Option<Vec<String>> {
+    let data = get(owner, CF_HDROP)?;
+    // DROPFILES: offset of the file list, then a wide flag; names are
+    // NUL-separated, double-NUL terminated.
+    let offset = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?) as usize;
+    let wide = u32::from_le_bytes(data.get(16..20)?.try_into().ok()?) != 0;
+    if !wide {
+        return None;
+    }
+    let units: Vec<u16> = data.get(offset..)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let files: Vec<String> = units.split(|&u| u == 0).take_while(|s| !s.is_empty()).map(String::from_utf16_lossy).collect();
+    (!files.is_empty()).then_some(files)
+}
+
+/// Puts files on the clipboard (CF_HDROP), e.g. "copy image as file".
+pub fn set_files(owner: HWND, paths: &[String]) -> bool {
+    let mut data = Vec::new();
+    data.extend_from_slice(&20u32.to_le_bytes()); // pFiles
+    data.extend_from_slice(&[0u8; 8]); // pt
+    data.extend_from_slice(&0u32.to_le_bytes()); // fNC
+    data.extend_from_slice(&1u32.to_le_bytes()); // fWide
+    for p in paths {
+        data.extend(p.encode_utf16().flat_map(|u| u.to_le_bytes()));
+        data.extend_from_slice(&[0, 0]);
+    }
+    data.extend_from_slice(&[0, 0]);
+    if !open(owner) {
+        return false;
+    }
+    unsafe {
+        let _ = EmptyClipboard();
+        let ok = global(&data).is_some_and(|h| SetClipboardData(CF_HDROP, h).is_ok());
+        let _ = CloseClipboard();
+        ok
+    }
+}

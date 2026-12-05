@@ -41,6 +41,7 @@ pub enum Global {
     SnipAndCopy,
     Paste,
     HideShow,
+    ClickThrough,
 }
 
 pub struct SnipSession {
@@ -129,7 +130,13 @@ pub fn register_hotkeys(app: &mut App) -> Vec<String> {
     if !app.cfg.hotkeys_enabled() {
         return failed;
     }
-    let actions = [("snip", Global::Snip), ("snip_and_copy", Global::SnipAndCopy), ("paste", Global::Paste), ("hide", Global::HideShow)];
+    let actions = [
+        ("snip", Global::Snip),
+        ("snip_and_copy", Global::SnipAndCopy),
+        ("paste", Global::Paste),
+        ("hide", Global::HideShow),
+        ("click_through", Global::ClickThrough),
+    ];
     let mut id = 1;
     for (name, g) in actions {
         for k in app.cfg.hotkeys(name) {
@@ -192,6 +199,7 @@ unsafe extern "system" fn msg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     start_snip(SnipArgs { output: Some(out), ..Default::default() })
                 }
                 Some(Global::Paste) | Some(Global::HideShow) => crate::win::pins::on_global(g.unwrap()),
+                Some(Global::ClickThrough) => crate::win::pins::toggle_click_through_at_cursor(),
                 None => {}
             }
             LRESULT(0)
@@ -456,7 +464,7 @@ pub fn finish(kind: OutputKind, with_shadow: bool, from_cli: bool) {
         a.history_pos = None;
     });
     let img = if with_shadow { output::with_shadow(&img) } else { img };
-    let ctx = output::Context { title, dpi };
+    let ctx = output::Context { title, dpi, origin: Some(Point::new(screen_sel.x, screen_sel.y)) };
     let skip_auto = outputs.as_ref().is_some_and(|o| o.no_auto_save);
     if !skip_auto {
         output::auto_save(&img, &ctx);

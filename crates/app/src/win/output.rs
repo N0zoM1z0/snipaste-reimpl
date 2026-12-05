@@ -18,6 +18,8 @@ pub struct Context {
     pub title: String,
     /// DPI of the screen the snip came from (PNG pHYs).
     pub dpi: f32,
+    /// Where the image was on screen (pins appear there).
+    pub origin: Option<sp_core::Point>,
 }
 
 fn local_time() -> (LocalTime, String) {
@@ -130,13 +132,14 @@ pub fn perform(kind: OutputKind, img: Image, ctx: &Context) {
         OutputKind::Copy => copy(&img),
         OutputKind::Save => save_as(img, ctx),
         OutputKind::QuickSave => save_file(quick_save_path(&ctx.title), img, ctx.dpi),
-        OutputKind::Pin => crate::win::pins::pin_image(img, None),
+        OutputKind::Pin => crate::win::pins::pin_image(img, ctx.origin),
         OutputKind::CopyAsFile => {
             let dir = with_app(|a| a.cfg.history_dir().join("temp")).unwrap_or_else(|| PathBuf::from("."));
             let pattern = with_app(|a| a.cfg.file_name_pattern()).unwrap_or_default();
             let path = dir.join(format!("{}.png", expand_now(&pattern, &ctx.title)));
             write_now(&path, &img, ctx.dpi);
-            crate::win::commands::copy_files(&[path]);
+            let owner = with_app(|a| a.msg).unwrap_or_default();
+            sp_win::clipboard::set_files(owner, &[path.to_string_lossy().into_owned()]);
         }
         OutputKind::Print => crate::win::commands::print_image(img),
         OutputKind::Ocr => crate::win::commands::ocr_image(img),
@@ -177,7 +180,7 @@ pub fn run_cli_outputs(outs: &sp_cli::Outputs, img: Image, ctx: &Context) {
             sp_cli::OutputAction::QuickSave => save_file(quick_save_path(&ctx.title), img.clone(), ctx.dpi),
             sp_cli::OutputAction::Clipboard => copy(&img),
             sp_cli::OutputAction::OcrClipboard => crate::win::commands::ocr_image(img.clone()),
-            sp_cli::OutputAction::Pin => crate::win::pins::pin_image(img.clone(), None),
+            sp_cli::OutputAction::Pin => crate::win::pins::pin_image(img.clone(), ctx.origin),
             sp_cli::OutputAction::Success => {}
             sp_cli::OutputAction::Exec(cmd) => {
                 let args = sp_cli::split_command(&crate::config::expand_env(&cmd));

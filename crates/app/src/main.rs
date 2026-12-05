@@ -5,6 +5,7 @@
 
 mod config;
 mod history;
+mod textimg;
 #[cfg(windows)]
 mod win;
 
