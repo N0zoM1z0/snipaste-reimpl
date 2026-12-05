@@ -5,6 +5,7 @@ members = [
     "crates/cli",
     "crates/settings",
     "crates/image",
+    "crates/formats",
     "oracle",
 ]
 
@@ -20,6 +21,7 @@ sp-core = { path = "crates/core" }
 sp-cli = { path = "crates/cli" }
 sp-settings = { path = "crates/settings" }
 sp-image = { path = "crates/image" }
+sp-formats = { path = "crates/formats" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

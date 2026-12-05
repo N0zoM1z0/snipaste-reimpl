@@ -94,15 +94,16 @@ from the writer (`0x1402dfa70`) and reader.
 ## Group file (`.sp2`)
 
 Each image group lives in a folder with a random six-character name
-(`history/WPP8GS/`). Its `.sp2` holds:
+(`history/WPP8GS/`). Its `.sp2` is an append log:
 
 ```text
 QString    magic "SNIPASTE-GROUP"
 quint32    version
 QByteArray group header: bool (1), qint32 (0), quint32 version     — an empty group is 49 bytes
-qint32     1
-quint32    version (v ≥ 142)
-…          image windows of the group (same per-window block as .sp0)
+then, per image window added to the group (appended):
+  qint32   1
+  quint32  version (v ≥ 142)
+  …        the window record
 ```
 
 Unused group folders are removed at startup. Groups can be exported and

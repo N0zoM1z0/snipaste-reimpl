@@ -232,6 +232,13 @@ name = "sp-core"
 version = "0.1.0"
 
 [[package]]
+name = "sp-formats"
+version = "0.1.0"
+dependencies = [
+ "sp-core",
+]
+
+[[package]]
 name = "sp-image"
 version = "0.1.0"
 dependencies = [
