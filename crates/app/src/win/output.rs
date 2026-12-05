@@ -104,27 +104,44 @@ fn quick_save_path(title: &str) -> PathBuf {
     PathBuf::from(expand_now(&template, title))
 }
 
-fn save_as(img: Image, ctx: &Context) {
-    let (owner, folder, pattern, ext) = with_app(|a| {
+/// The "Save As" dialog over `owner` (the snipping window or an image
+/// window): the last folder and file type are preselected and remembered.
+/// `None` when cancelled.
+pub fn ask_save_path(owner: windows::Win32::Foundation::HWND, title: &str) -> Option<PathBuf> {
+    let (folder, pattern, ext) = with_app(|a| {
         let folder = a.cfg.settings.string("last_save_folder", &desktop());
-        let ext = a.cfg.settings.string("last_save_suffix", "png");
-        (a.msg, folder, a.cfg.file_name_pattern(), ext)
-    })
-    .unwrap_or_default();
-    let name = expand_now(&pattern, &ctx.title);
-    if let Some(path) = sp_win::dialog::save_as(owner, &folder.replace('/', "\\"), &name, &ext) {
-        let p = PathBuf::from(&path);
-        with_app(|a| {
-            if let Some(dir) = p.parent() {
-                a.cfg.settings.set_string("last_save_folder", &dir.to_string_lossy().replace('\\', "/"));
-            }
-            if let Some(e) = p.extension() {
-                a.cfg.settings.set_string("last_save_suffix", &e.to_string_lossy());
-            }
-            let _ = a.cfg.settings.save();
-        });
+        // Output/remember_image_extension: otherwise PNG every time.
+        let ext = if a.cfg.settings.bool("Output/remember_image_extension", true) { a.cfg.settings.string("last_save_suffix", "png") } else { "png".into() };
+        (folder, a.cfg.file_name_pattern(), ext)
+    })?;
+    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    let ext = if Format::from_extension(&ext).is_some() { ext } else { "png".into() };
+    let name = expand_now(&pattern, title);
+    let path = sp_win::dialog::save_as(owner, &folder.replace('/', "\\"), &name, &ext);
+    crate::log!("save as: {}", path.as_deref().unwrap_or("cancelled"));
+    let p = PathBuf::from(path?);
+    with_app(|a| {
+        if let Some(dir) = p.parent() {
+            a.cfg.settings.set_string("last_save_folder", &dir.to_string_lossy().replace('\\', "/"));
+        }
+        if let Some(e) = p.extension() {
+            a.cfg.settings.set_string("last_save_suffix", &e.to_string_lossy());
+        }
+        let _ = a.cfg.settings.save();
+    });
+    Some(p)
+}
+
+/// "Save As" for an image already out of the snipping window.
+pub fn save_as_from(owner: windows::Win32::Foundation::HWND, img: Image, ctx: &Context) {
+    if let Some(p) = ask_save_path(owner, &ctx.title) {
         save_file(p, img, ctx.dpi);
     }
+}
+
+fn save_as(img: Image, ctx: &Context) {
+    let owner = with_app(|a| a.msg).unwrap_or_default();
+    save_as_from(owner, img, ctx);
 }
 
 pub fn perform(kind: OutputKind, img: Image, ctx: &Context) {

@@ -69,7 +69,7 @@ impl Default for SnipConfig {
         Self {
             mask: Rgba::rgba(0, 0, 0, 110),
             theme: Rgba::rgb(30, 144, 255),
-            border_width: 1.0,
+            border_width: 2.0,
             detect_windows: true,
             detect_elements: true,
             animate_regions: true,
@@ -546,8 +546,10 @@ impl Snipper {
         let scale = self.scale();
         let lh = (20.0 * scale).round() as i32;
         let lw = (110.0 * scale).round() as i32;
-        let y = if h.y - lh - 2 >= self.bounds().y { h.y - lh - 2 } else { h.y + 2 };
-        Some(Rect::new(h.x, y, lw, lh))
+        let bw = (self.cfg.border_width * scale).round() as i32;
+        let above = h.y - bw - lh - 2;
+        let y = if above >= self.bounds().y { above } else { h.y + 2 };
+        Some(Rect::new(h.x - bw, y, lw, lh))
     }
 
     /// Auxiliary lines: a cross through the cursor and, with a selection,
@@ -579,11 +581,12 @@ impl Snipper {
     /// Everything drawn on top of the screenshot, for damage tracking.
     fn chrome_rects(&self) -> Vec<Rect> {
         let mut v = Vec::new();
+        let reach = (self.cfg.border_width * self.scale()).round() as i32 + (6.0 * self.scale()).ceil() as i32 + 2;
         if let Some(h) = self.highlight() {
-            v.push(h.inflate((6.0 * self.scale()).ceil() as i32 + 2));
+            v.push(h.inflate(reach));
         }
         if let Some(h) = self.drawn_highlight().filter(|_| self.anim.is_some()) {
-            v.push(h.inflate((6.0 * self.scale()).ceil() as i32 + 2));
+            v.push(h.inflate(reach));
         }
         v.extend(self.label_rect());
         if let Some(tb) = self.toolbar() {
@@ -1194,18 +1197,25 @@ impl Snipper {
                 *img = Image::filled(img.width(), img.height(), Order::Bgra, c);
             });
         }
-        if let Some(h) = self.highlight() {
-            let bw = (self.cfg.border_width * scale).max(1.0);
+        if let Some(h) = self.drawn_highlight() {
+            // Like the reference: a solid, pixel-aligned frame entirely
+            // outside the region, not antialiased.
+            let bw = (self.cfg.border_width * scale).round().max(1.0) as i32;
             let a = (5.0 * scale).round();
-            let margin = (bw + a).ceil() as i32 + 1;
+            let margin = bw + a.ceil() as i32 + 1;
             let show_anchors = self.selection.is_some() && self.editor.tool().is_none() && h.width.min(h.height) >= self.cfg.anchors_threshold;
-            layer(h.inflate(margin), &mut |img, ts| {
-                toolbar::with_canvas(img, |pm| {
-                    let r = sk::Rect::from_xywh(h.x as f32 - bw / 2.0, h.y as f32 - bw / 2.0, h.width as f32 + bw, h.height as f32 + bw);
-                    if let Some(path) = r.map(sk::PathBuilder::from_rect) {
-                        pm.stroke_path(&path, &toolbar::paint(theme), &sk::Stroke { width: bw, ..Default::default() }, ts, None);
-                    }
-                    if show_anchors {
+            let solid = Rgba::rgb(theme.r, theme.g, theme.b);
+            for edge in [
+                Rect::new(h.x - bw, h.y - bw, h.width + 2 * bw, bw),
+                Rect::new(h.x - bw, h.bottom(), h.width + 2 * bw, bw),
+                Rect::new(h.x - bw, h.y, bw, h.height),
+                Rect::new(h.right(), h.y, bw, h.height),
+            ] {
+                layer(edge, &mut |img, _| *img = Image::filled(img.width(), img.height(), Order::Bgra, solid));
+            }
+            if show_anchors {
+                layer(h.inflate(margin), &mut |img, ts| {
+                    toolbar::with_canvas(img, |pm| {
                         for (x, y) in anchor_points(h) {
                             if let Some(rc) = sk::Rect::from_xywh(x as f32 - a / 2.0, y as f32 - a / 2.0, a, a) {
                                 let path = sk::PathBuilder::from_rect(rc);
@@ -1213,10 +1223,11 @@ impl Snipper {
                                 pm.stroke_path(&path, &toolbar::paint(theme), &sk::Stroke { width: 1.0, ..Default::default() }, ts, None);
                             }
                         }
-                    }
+                    });
                 });
-            });
+            }
             if let Some(lr) = self.label_rect() {
+                let h = self.highlight().unwrap_or(h);
                 let text = format!("{} × {}", h.width, h.height);
                 layer(lr, &mut |img, _| {
                     let r = img.bounds();

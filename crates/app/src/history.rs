@@ -111,3 +111,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[cfg(test)]
+mod user_records {
+    /// SP_HISTORY_DIR=<dir>: every record there decodes (diagnostics).
+    #[test]
+    fn records_in_a_folder_decode() {
+        let Some(dir) = std::env::var_os("SP_HISTORY_DIR") else { return };
+        for f in super::list(std::path::Path::new(&dir)) {
+            let data = std::fs::read(&f).unwrap();
+            match super::decode(&data) {
+                Some(r) => eprintln!("{}: ok {}x{} sel {:?} items {}", f.display(), r.screen.width(), r.screen.height(), r.selection, r.items.len()),
+                None => eprintln!("{}: DECODE FAILED ({} bytes, head {:02x?})", f.display(), data.len(), &data[..data.len().min(24)]),
+            }
+        }
+    }
+}

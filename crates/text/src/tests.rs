@@ -172,3 +172,12 @@ fn display_scale_scales_css_lengths() {
     assert_eq!((w1, h1), (18, 13), "3 × 6 px, 13 px line");
     assert_eq!((w2, h2), (36, 26));
 }
+
+#[test]
+fn one_coloured_container_fills_the_page() {
+    let html = "<meta charset='utf-8'><div style='color:#ccc;background-color:#1f1f1f;white-space:pre'><div><span>fn</span> main()</div></div>";
+    let img = render_html(html, &Options { size: 10.0, margin: 6, ..Options::default() }, &BoxShaper);
+    assert_eq!(img.pixel(0, 0), Rgba::rgb(0x1f, 0x1f, 0x1f), "the margin takes the container's colour");
+    let plain = render_html("<p>x</p><div style='background:#123456'>y</div>", &Options { size: 10.0, margin: 6, ..Options::default() }, &BoxShaper);
+    assert_eq!(plain.pixel(0, 0), Rgba::WHITE, "mixed content keeps the page colour");
+}

@@ -125,7 +125,17 @@ pub fn create_windows() -> windows::core::Result<(HWND, HWND)> {
             inst,
             None,
         )?;
+        no_ime(snip);
         Ok((msg, snip))
+    }
+}
+
+/// Detaches the input method from a window whose keys are shortcuts: with
+/// an IME on (Chinese input), keys such as `,` `.` or letters would arrive
+/// as VK_PROCESSKEY. Text entry uses its own edit control.
+pub fn no_ime(hwnd: HWND) {
+    unsafe {
+        let _ = windows::Win32::UI::Input::Ime::ImmAssociateContext(hwnd, windows::Win32::UI::Input::Ime::HIMC::default());
     }
 }
 
@@ -493,6 +503,25 @@ pub fn end_snip() {
 /// Produces the snip's image, closes the window and runs the outputs.
 /// `from_cli` uses the session's `-o` outputs instead of `kind`.
 pub fn finish(kind: OutputKind, with_shadow: bool, from_cli: bool) {
+    // Save As asks over the snipping window, which stays as it is: a
+    // cancelled dialog returns to the snip (as the reference does).
+    let mut save_path = None;
+    if kind == OutputKind::Save && !from_cli {
+        let Some((hwnd, title)) = with_app(|a| a.snip.as_ref().map(|s| (a.snip_hwnd, s.title.clone()))).flatten() else { return };
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        match crate::win::output::ask_save_path(hwnd, &title) {
+            Some(p) => save_path = Some(p),
+            None => {
+                unsafe {
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetFocus(hwnd);
+                }
+                return;
+            }
+        }
+    }
     let prepared = with_app(|a| {
         let s = a.snip.as_ref()?;
         let img = s.snipper.output_image(&a.shaper)?;
@@ -526,9 +555,10 @@ pub fn finish(kind: OutputKind, with_shadow: bool, from_cli: bool) {
     if !skip_auto {
         output::auto_save(&img, &ctx);
     }
-    match outputs.filter(|_| from_cli) {
-        Some(outs) => output::run_cli_outputs(&outs, img, &ctx),
-        None => output::perform(kind, img, &ctx),
+    match (outputs.filter(|_| from_cli), save_path) {
+        (Some(outs), _) => output::run_cli_outputs(&outs, img, &ctx),
+        (None, Some(path)) => output::save_file(path, img, ctx.dpi),
+        (None, None) => output::perform(kind, img, &ctx),
     }
     // History in the background.
     let (dir, keep) = with_app(|a| (a.cfg.history_dir().join("snip"), a.cfg.max_history())).unwrap_or_default();
@@ -724,15 +754,20 @@ fn replay(hwnd: HWND, dir: i32) {
     let Some((hist, pos)) = with_app(|a| (a.cfg.history_dir().join("snip"), a.history_pos)) else { return };
     let files = crate::history::list(&hist);
     if files.is_empty() {
+        log!("history: no records in {}", hist.display());
         return;
     }
     let cur = pos.unwrap_or(files.len());
     let next = (cur as i64 + i64::from(dir)).clamp(0, files.len() as i64 - 1) as usize;
-    let Some(rec) = std::fs::read(&files[next]).ok().and_then(|b| crate::history::decode(&b)) else { return };
+    let Some(rec) = std::fs::read(&files[next]).ok().and_then(|b| crate::history::decode(&b)) else {
+        log!("history: cannot read {}", files[next].display());
+        return;
+    };
     let fx = with_app(|a| {
         a.history_pos = Some(next);
         a.snip.as_mut().map(|s| {
             if rec.screen.width() != s.back.width() || rec.screen.height() != s.back.height() {
+                log!("history: record {}x{} does not fit the desktop {}x{}", rec.screen.width(), rec.screen.height(), s.back.width(), s.back.height());
                 return Vec::new();
             }
             let src = SnipSource { screen: rec.screen, monitors: s.snipper.source().monitors.clone(), regions: Default::default(), cursor: None };

@@ -61,8 +61,35 @@ pub fn render_html(html: &str, opts: &Options, shaper: &dyn TextShaper) -> Image
         space: Space::Normal,
     };
     let sheet: Vec<style::Rule> = root.attrs.iter().filter(|(n, _)| n == "#style").flat_map(|(_, css)| style::parse_sheet(css)).collect();
-    let l = style::with_scale(opts.scale, || style::with_sheet(sheet, || layout::layout(&root, &base, opts.max_width, shaper)));
-    paint(&l, opts, shaper)
+    let (l, page) = style::with_scale(opts.scale, || style::with_sheet(sheet, || (layout::layout(&root, &base, opts.max_width, shaper), page_background(&root, &base, opts.size))));
+    // Content in one coloured container (code from an editor, a terminal)
+    // fills the whole image with that colour, margins included.
+    let opts = Options { background: page.unwrap_or(opts.background), ..opts.clone() };
+    paint(&l, &opts, shaper)
+}
+
+/// The background of the element wrapping all of the content, if any.
+fn page_background(root: &dom::Element, base: &TextStyle, size: f32) -> Option<Rgba> {
+    let mut el = root;
+    let mut st = base.clone();
+    let mut found = None;
+    loop {
+        let mut content = el.children.iter().filter(|n| match n {
+            dom::Node::Text(t) => !t.trim().is_empty(),
+            dom::Node::Element(e) => !matches!(e.tag.as_str(), "meta" | "link" | "title" | "style" | "script"),
+        });
+        let (Some(dom::Node::Element(only)), None) = (content.next(), content.next()) else { return found };
+        // Only block containers: a highlighted span stays a highlight.
+        if !style::is_block(&only.tag) {
+            return found;
+        }
+        let (t, b) = style::compute(only, &st, size);
+        if let Some(bg) = b.background.or(t.background).filter(|c| c.a == 255) {
+            found.get_or_insert(bg);
+        }
+        st = t;
+        el = only;
+    }
 }
 
 /// The text content of an HTML fragment (block ends as line breaks).

@@ -748,6 +748,21 @@ fn run_selftest(out: &std::path::Path) -> Result<String, String> {
         return Err(format!("rectangle edge is {edge:?}"));
     }
     let session_closed = app::with_app(|a| a.snip.is_none()).unwrap_or(false);
+    // History replay: a new session, then ',' shows the snip just taken.
+    let hist = out.join("history").join("snip");
+    let t_hist = Instant::now();
+    while crate::history::list(&hist).is_empty() && t_hist.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    app::open_session(synthetic(w, h), Rect::new(0, 0, w as i32, h as i32), sp_cli::SnipArgs::default(), "Selftest".into(), Instant::now());
+    unsafe {
+        SendMessageW(snip_hwnd, windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN, WPARAM(0xBC), LPARAM(0));
+    }
+    let replayed = app::with_app(|a| a.snip.as_ref().map(|s| (s.snipper.selection(), s.snipper.scene.len()))).flatten();
+    app::end_snip();
+    if replayed != Some((Some(sel), 1)) {
+        return Err(format!("',' replayed {replayed:?}, expected the last snip {sel:?} with its annotation"));
+    }
     let _ = HWND::default();
     let text = GdiShaper::default().rasterize("Snipaste 截图 123", &sp_paint::FontSpec { size: 20.0, ..Default::default() });
     Ok(format!(

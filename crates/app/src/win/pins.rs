@@ -141,6 +141,7 @@ fn create_window(pin: Pin, flash: bool) -> HWND {
     if hwnd.is_invalid() {
         return hwnd;
     }
+    crate::win::app::no_ime(hwnd);
     present(hwnd, &pin);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -602,12 +603,13 @@ fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
             }
             PinEffect::Save | PinEffect::QuickSave | PinEffect::Print => {
                 if let Some(img) = content_of(hwnd) {
-                    let kind = match e {
-                        PinEffect::Save => sp_snip::OutputKind::Save,
-                        PinEffect::QuickSave => sp_snip::OutputKind::QuickSave,
-                        _ => sp_snip::OutputKind::Print,
-                    };
-                    output::perform(kind, img, &output::Context { title: String::new(), dpi: 96.0, origin: None });
+                    let ctx = output::Context { title: String::new(), dpi: 96.0, origin: None };
+                    match e {
+                        // The dialog belongs to the image window.
+                        PinEffect::Save => output::save_as_from(hwnd, img, &ctx),
+                        PinEffect::QuickSave => output::perform(sp_snip::OutputKind::QuickSave, img, &ctx),
+                        _ => output::perform(sp_snip::OutputKind::Print, img, &ctx),
+                    }
                 }
             }
             PinEffect::ReplaceFromClipboard => {

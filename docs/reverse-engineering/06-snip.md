@@ -74,6 +74,15 @@ Pinned down from the decompiled `WindowDetector`, `WindowDetector_win`,
   most three queued). In element mode two re-checks follow 66 ms apart once
   the cursor stops; a re-check may refine the highlight but never make it
   larger (lazily built accessibility trees answer better the second time).
+- **Border** (`MaskItem::paint` `0x1401EF840` → `0x14025F870`): the region
+  (detected or selected) gets a solid frame entirely outside it — the
+  rectangle grown by the width minus the rectangle, filled without
+  antialiasing in the theme color; width 2 by default (`Snip/border_width`),
+  rounded with the corner radius when one is set. Outside the frame the
+  mask color darkens the screen.
+- **Save As** shows the file dialog over the snipping window, which stays
+  (`Disable masking when File Dialog is shown` hides only the mask); a
+  cancelled dialog returns to the snip.
 - **Animation** (`Snip/animated_region_transition`): the drawn highlight
   moves to a new region in 88 ms with an out-circ curve, starting from
   where it is drawn (also mid-flight); the logical region changes at once.
