@@ -1,0 +1,11 @@
+[package]
+name = "sp-core"
+description = "Shared types for snipaste-reimpl: geometry and colors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

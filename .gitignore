@@ -1,0 +1,49 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Local build outputs, benchmark runs, scratch images
+/build/
+/artifacts/local/
+
+# Never commit vendor binaries or anything derived byte-for-byte from them
+*.exe
+*.dll
+*.pdb
+*.sys
+*.bin
+*.msi
+*.qm
+*.wav
+
+# Reverse-engineering caches: raw decompiler output, extracted strings and docs,
+# analyzer databases
+/re-cache/
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+
+# User data from a real Snipaste profile (settings, snip history, pinned images)
+config.ini
+*.sp0
+*.sp1
+*.sp2
+history/
+crashes/
+splog*.txt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
