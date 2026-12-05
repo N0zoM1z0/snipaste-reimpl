@@ -5,6 +5,7 @@
 
 mod config;
 mod history;
+mod presets;
 #[macro_use]
 mod log;
 mod textimg;

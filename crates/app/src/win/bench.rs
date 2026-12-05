@@ -169,6 +169,14 @@ pub fn selftest_prefs(args: &[String]) -> i32 {
                 let path = if page == 0 { out.clone() } else { out.replace(".png", &format!("-{page}.png")) };
                 std::fs::write(&path, sp_image::codec::encode_png(&img, &Default::default()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             }
+            // The Custom Snip dialog, next to it.
+            if let Some(h) = crate::win::customsnip::test_open(crate::win::customsnip::Mode::Custom) {
+                if let Some(img) = capture_window(h) {
+                    let path = out.replace(".png", "-customsnip.png");
+                    std::fs::write(&path, sp_image::codec::encode_png(&img, &Default::default()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                }
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(h);
+            }
             let _ = CloseDesktop(desk);
             Ok(format!("preferences window {}x{} ({} tabs) saved to {out}", size.0, size.1, crate::win::prefs::page_count()))
         }

@@ -418,18 +418,15 @@ pub fn start_snip(args: SnipArgs) {
         return;
     }
     if args.area == SnipArea::Custom {
-        // The Custom Snip dialog: position, size and delay.
-        let last = with_app(|a| a.recent_areas.last().copied()).flatten();
-        let init = last.map(|r| format!("{}, {}, {}, {}, 0", r.x, r.y, r.width, r.height)).unwrap_or_else(|| "100, 100, 800, 600, 0".into());
-        let Some((v, _)) = crate::win::dialogs::prompt("Custom Snip", "x, y, width, height, delay (s):", &init, None) else { return };
-        let nums: Vec<f64> = v.split([',', ' ', ';']).filter(|t| !t.trim().is_empty()).filter_map(|t| t.trim().parse().ok()).collect();
-        let [x, y, w, h, ref rest @ ..] = nums[..] else { return };
-        if w < 1.0 || h < 1.0 {
-            return;
-        }
-        let area = SnipArea::Area { x: x as i32, y: y as i32, width: w as i32, height: h as i32 };
-        let delay = rest.first().copied().filter(|d| *d > 0.0).or(args.delay);
-        return start_snip(SnipArgs { area, delay, ..args });
+        // The Custom Snip dialog: top left + size = that area, size alone
+        // centred on the cursor, then the delay.
+        let Some(ans) = crate::win::customsnip::run(crate::win::customsnip::Mode::Custom) else { return };
+        let area = match (ans.top_left, ans.size) {
+            (Some((x, y)), Some((width, height))) => SnipArea::Area { x, y, width, height },
+            (None, Some((width, height))) => SnipArea::Size { width, height },
+            _ => SnipArea::Interactive,
+        };
+        return start_snip(SnipArgs { area, delay: ans.delay.filter(|d| *d > 0.0), ..args });
     }
     if let Some(d) = args.delay.filter(|d| *d > 0.0) {
         let msg = with_app(|a| a.msg).unwrap_or_default();
@@ -794,11 +791,22 @@ pub fn dispatch(hwnd: HWND, fx: Vec<Effect>) {
                     let _ = SetFocus(hwnd);
                 }
             }
-            Effect::EditSize(w, h) => {
-                if let Some((v, _)) = crate::win::dialogs::prompt("Size", "Width × height (px):", &format!("{w} × {h}"), None) {
-                    if let Some((w, h)) = parse_size(&v) {
-                        feed(hwnd, Input::SetSize(w, h));
-                    }
+            Effect::EditArea { selection, unit, scale } => {
+                // "Adjust the snipping area": top-left on screen, size in the label's unit.
+                let Some((origin, bounds)) = with_app(|a| a.snip.as_ref().map(|s| (s.origin, s.snipper.bounds()))).flatten() else { continue };
+                let to_unit = |px: i32| unit.of(px, scale).round() as i32;
+                let from_unit = |v: i32| (v as f32 / unit.of(1, scale)).round().max(1.0) as u32;
+                let near = Rect::new(selection.x + origin.x, selection.y + origin.y, selection.width, selection.height);
+                let mode = crate::win::customsnip::Mode::Adjust {
+                    top_left: (near.x, near.y),
+                    size: (to_unit(selection.width), to_unit(selection.height)),
+                    max: (to_unit(bounds.width), to_unit(bounds.height)),
+                    near,
+                };
+                if let Some(ans) = crate::win::customsnip::run(mode) {
+                    let at = ans.top_left.map(|(x, y)| Point::new(x - origin.x, y - origin.y));
+                    let size = ans.size.map(|(w, h)| (from_unit(w), from_unit(h)));
+                    feed(hwnd, Input::SetArea(at, size));
                 }
                 unsafe {
                     let _ = SetForegroundWindow(hwnd);
@@ -806,15 +814,6 @@ pub fn dispatch(hwnd: HWND, fx: Vec<Effect>) {
                 }
             }
         }
-    }
-}
-
-/// `"800 × 600"`, `"800x600"`, `"800, 600"`, `"800 600"` → (800, 600).
-fn parse_size(s: &str) -> Option<(u32, u32)> {
-    let nums: Vec<u32> = s.split(|c: char| !c.is_ascii_digit()).filter(|t| !t.is_empty()).filter_map(|t| t.parse().ok()).collect();
-    match nums[..] {
-        [w, h] if w > 0 && h > 0 => Some((w, h)),
-        _ => None,
     }
 }
 

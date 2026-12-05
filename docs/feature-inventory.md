@@ -82,7 +82,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | **Settings** | Preferences window (all tabs), Restore Defaults, open/switch config file | | P4 | done (eight tabs, colour and choice fields, Restore defaults, Open config file) |
 | | `config.ini` compatible read/write, Advanced Configs | | P1 | core done (`sp-settings`; real file round-trips byte for byte) |
 | | Naming rules (date/time, window title, environment variables) | | P1 | core done (`pattern::expand`, oracle-verified) |
-| | Custom snip dialog, size/region presets | names/separators: Pro | P2 | partial (`snip --custom` dialog: position, size, delay; presets open) |
+| | Custom snip dialog, size/region presets | names/separators: Pro | P2 | done (the reference's dialog and preset format; also adjusts the selection from the size label) |
 | | Import of an existing Snipaste profile (config, history, groups) | | P5 | partial (config.ini shared; snip history imported from the tray menu without annotations; groups open) |
 | **Not implemented** | Updater, licensing / activation, trial, purchase dialogs, Tencent PC Manager channel, crash reporter, help window (docs are linked instead) | | — | by design |
 

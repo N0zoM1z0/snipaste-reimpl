@@ -69,8 +69,9 @@ pub enum Input {
     Elements(Point, Vec<Rect>),
     /// Time passed (milliseconds since any fixed origin); answers `Effect::Wake`.
     Tick(u64),
-    /// A size typed for the selection (px); answers `Effect::EditSize`.
-    SetSize(u32, u32),
+    /// The "Adjust the snipping area" answer to `Effect::EditArea`: a new
+    /// top-left (desktop pixels) and/or size (pixels).
+    SetArea(Option<sp_core::Point>, Option<(u32, u32)>),
     /// The colour dialog's answer to `Effect::PickColor` / `PinEffect::PickColor`.
     ColorPicked(sp_core::Rgba),
 }

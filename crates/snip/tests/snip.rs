@@ -359,8 +359,8 @@ fn size_label_edits_size_locks_ratio_switches_units_and_corners() {
     // The label sits above the selection: text 298..382, then unit, lock
     // and corner buttons, 22 px each, at y 276..296.
     let fx = click(&mut s, 340.5, 286.5);
-    assert!(fx.iter().any(|e| matches!(e, Effect::EditSize(400, 200))), "{fx:?}");
-    s.handle(Input::SetSize(300, 100));
+    assert!(fx.iter().any(|e| matches!(e, Effect::EditArea { selection, .. } if *selection == Rect::new(300, 300, 400, 200))), "{fx:?}");
+    s.handle(Input::SetArea(None, Some((300, 100))));
     assert_eq!(s.selection(), Some(Rect::new(300, 300, 300, 100)));
     // Lock the ratio (3:1): resizing and new selections keep it.
     let fx = click(&mut s, 415.5, 286.5);

@@ -17,8 +17,22 @@ and the reference's log. Key bindings are listed in
   "super snip"; a modifier key can be required; it can trigger a normal snip
   or a bound action ("snip, copy and pin" …); the magnifier can show
   automatically for it.
-- **Custom snip dialog:** top-left position, size (presets with names and
-  `---` separators; "Add to presets"; "Edit presets…"), delay in seconds.
+- **Custom snip dialog** (`snip --custom`, hotkey `custom_snip`): check
+  boxes "Top left" (x × y, −50000…50000), "Size" (w × h, 1…50000, with a
+  "Preset" menu) and "Delay" (0.0–60.0 s); OK needs one checked. Top left +
+  size snip that area, size alone is centred on the cursor, then the delay.
+  The fields are remembered in `Snip/custom_snip_args`
+  (`false, @Point(0 0), true, @Size(100 100), false, 2, 2`: the three
+  check boxes and values, then the group that had focus). The Preset menu
+  lists `Snip/preset_regions` (QStringList, default `100 100, 500 500,
+  640 480, 1024 768`; a line is `w h` or `x y w h`, then an optional name;
+  `---` separates; duplicates and invalid lines are dropped; the older
+  `Snip/preset_sizes` of `@Size` items is migrated), "Add to presets"
+  (enabled with Size checked) and "Edit presets..." (one preset per line).
+  Picking a preset only fills the fields. Clicking the size label while
+  snipping opens the same dialog as "Adjust the snipping area" (no delay,
+  size in the label's unit, top-left unchecked, placed under the
+  selection).
 - While snipping, other global hotkeys are disabled except Paste.
 
 ## Capture

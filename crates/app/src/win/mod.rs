@@ -4,6 +4,7 @@ pub mod app;
 pub mod bench;
 pub mod commands;
 pub mod corners;
+pub mod customsnip;
 pub mod dialogs;
 pub mod groups;
 pub mod icon;

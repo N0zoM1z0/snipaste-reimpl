@@ -220,8 +220,10 @@ pub enum Effect {
     FindElements(Point),
     /// Store a setting changed by the size label's buttons.
     Remember(&'static str, String),
-    /// Ask for the selection's size (px); answered with `Input::SetSize`.
-    EditSize(u32, u32),
+    /// Ask for the selection's place and size ("Adjust the snipping
+    /// area": the selection in desktop pixels, the label's unit, the display
+    /// scale); answered with `Input::SetArea`.
+    EditArea { selection: Rect, unit: SizeUnit, scale: f32 },
     /// Show the colour dialog (current colour); answered with `Input::ColorPicked`.
     PickColor(Rgba),
     /// Send `Input::Tick` after this many milliseconds (animations, re-checks).
@@ -779,7 +781,7 @@ impl Snipper {
                 }
             }
             Input::Tick(now) => self.on_tick(now, &mut fx),
-            Input::SetSize(w, h) => self.set_size(w, h, &mut fx),
+            Input::SetArea(at, size) => self.set_area(at, size, &mut fx),
             Input::ColorPicked(c) => {
                 self.editor.set_color(c);
                 fx.push(Effect::Redraw(self.bounds()));
@@ -944,7 +946,7 @@ impl Snipper {
     fn on_label(&mut self, lp: LabelParts, p: Point, fx: &mut Vec<Effect>) {
         let Some(sel) = self.selection else { return };
         if lp.text.contains(p) {
-            fx.push(Effect::EditSize(sel.width as u32, sel.height as u32));
+            fx.push(Effect::EditArea { selection: sel, unit: self.cfg.size_unit, scale: self.scale() });
         } else if lp.unit.contains(p) {
             self.cfg.size_unit = self.cfg.size_unit.next();
             fx.push(Effect::Remember("Snip/size_unit", self.cfg.size_unit.name().into()));
@@ -975,13 +977,17 @@ impl Snipper {
         }
     }
 
-    /// `Input::SetSize`: the selection takes the typed size, kept on screen.
-    fn set_size(&mut self, w: u32, h: u32, fx: &mut Vec<Effect>) {
+    /// `Input::SetArea`: the selection moves to the given top-left and/or
+    /// takes the given size, kept inside the capture; a locked aspect ratio
+    /// follows the new rectangle.
+    fn set_area(&mut self, at: Option<Point>, size: Option<(u32, u32)>, fx: &mut Vec<Effect>) {
         let Some(s) = self.selection else { return };
         let b = self.bounds();
-        let (w, h) = ((w as i32).clamp(1, b.width), (h as i32).clamp(1, b.height));
-        let x = s.x.min(b.right() - w).max(b.x);
-        let y = s.y.min(b.bottom() - h).max(b.y);
+        let (w, h) = size.map_or((s.width, s.height), |(w, h)| (w as i32, h as i32));
+        let (w, h) = (w.clamp(1, b.width), h.clamp(1, b.height));
+        let (x, y) = at.map_or((s.x, s.y), |p| (p.x, p.y));
+        let x = x.min(b.right() - w).max(b.x);
+        let y = y.min(b.bottom() - h).max(b.y);
         self.selection = Some(Rect::new(x, y, w, h));
         if self.cfg.aspect.is_some() {
             self.cfg.aspect = Some(w as f32 / h as f32);
