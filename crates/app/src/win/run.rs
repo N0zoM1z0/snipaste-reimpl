@@ -66,6 +66,7 @@ pub fn main(args: Vec<String>) -> i32 {
         test_mode: false,
         tray_added: false,
         dupl: None,
+        crosshair: None,
     };
     if a.cfg.settings.contains("start_on_boot") {
         crate::win::commands::apply_startup(a.cfg.settings.bool("start_on_boot", false));

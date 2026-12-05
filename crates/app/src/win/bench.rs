@@ -127,6 +127,7 @@ pub fn selftest_prefs(args: &[String]) -> i32 {
                 test_mode: true,
                 tray_added: false,
                 dupl: None,
+        crosshair: None,
             });
             crate::win::prefs::open();
             let hwnd = crate::win::prefs::window().ok_or("no window")?;
@@ -247,6 +248,7 @@ fn run_pin_selftest() -> Result<String, String> {
         test_mode: true,
         tray_added: false,
         dupl: None,
+        crosshair: None,
     });
     let mut img = Image::new(200, 100, Order::Bgra);
     for y in 0..100 {
@@ -357,6 +359,7 @@ fn run_selftest(out: &std::path::Path) -> Result<String, String> {
         test_mode: true,
         tray_added: false,
         dupl: None,
+        crosshair: None,
     });
     let (w, h) = (900u32, 600u32);
     let t = Instant::now();

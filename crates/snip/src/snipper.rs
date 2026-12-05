@@ -211,6 +211,10 @@ pub struct Snipper {
     strip: Vec<Pt>,
     toolbar_visible: bool,
     magnifier_forced: bool,
+    /// Full-screen auxiliary lines (a single Alt press toggles them).
+    aux_on: bool,
+    /// Alt is down and nothing else happened yet (a tap, not a modifier).
+    alt_pending: bool,
     history_areas: Vec<Rect>,
     area_index: usize,
     format_index: usize,
@@ -241,6 +245,8 @@ impl Snipper {
             strip: Vec::new(),
             toolbar_visible: true,
             magnifier_forced: false,
+            aux_on: cfg.aux_lines,
+            alt_pending: false,
             history_areas: Vec::new(),
             area_index: 0,
             format_index,
@@ -398,6 +404,32 @@ impl Snipper {
         Some(Rect::new(h.x, y, lw, lh))
     }
 
+    /// Auxiliary lines: a cross through the cursor and, with a selection,
+    /// its edges extended across the desktop (fainter).
+    fn aux_lines(&self) -> Vec<(Rect, u8)> {
+        if !self.aux_on {
+            return Vec::new();
+        }
+        let b = self.bounds();
+        let p = ipt(self.pointer);
+        let mut v = Vec::new();
+        if b.contains(p) {
+            v.push((Rect::new(b.x, p.y, b.width, 1), 170));
+            v.push((Rect::new(p.x, b.y, 1, b.height), 170));
+        }
+        if let Some(s) = self.selection {
+            for r in [
+                Rect::new(b.x, s.y, b.width, 1),
+                Rect::new(b.x, s.bottom() - 1, b.width, 1),
+                Rect::new(s.x, b.y, 1, b.height),
+                Rect::new(s.right() - 1, b.y, 1, b.height),
+            ] {
+                v.push((r, 70));
+            }
+        }
+        v
+    }
+
     /// Everything drawn on top of the screenshot, for damage tracking.
     fn chrome_rects(&self) -> Vec<Rect> {
         let mut v = Vec::new();
@@ -412,11 +444,7 @@ impl Snipper {
             }
         }
         v.extend(self.magnifier_rect().map(|r| r.inflate(2)));
-        if self.cfg.aux_lines && matches!(self.phase, Phase::Detect | Phase::Selecting { .. } | Phase::Pending { .. }) {
-            let p = ipt(self.pointer);
-            v.push(Rect::new(self.bounds().x, p.y - 1, self.bounds().width, 3));
-            v.push(Rect::new(p.x - 1, self.bounds().y, 3, self.bounds().height));
-        }
+        v.extend(self.aux_lines().into_iter().map(|(r, _)| r.inflate(1)));
         if let Some(it) = &self.drawing {
             v.push(to_rect(it.bounds()).inflate(2));
         }
@@ -450,6 +478,9 @@ impl Snipper {
             Input::KeyUp(k, _) => {
                 if k == Key::Alt {
                     self.magnifier_forced = false;
+                    if std::mem::take(&mut self.alt_pending) {
+                        self.aux_on = !self.aux_on;
+                    }
                 }
                 if k == Key::Shift {
                     self.shift_held = false;
@@ -594,6 +625,7 @@ impl Snipper {
 
     fn on_down(&mut self, p: Pt, b: Button, m: Mods, fx: &mut Vec<Effect>) {
         self.pointer = p;
+        self.alt_pending = false;
         self.shift_held = m.shift;
         let ip = ipt(p);
         match b {
@@ -827,6 +859,9 @@ impl Snipper {
 
     fn on_key(&mut self, k: Key, m: Mods, fx: &mut Vec<Effect>) {
         let sel = self.selection;
+        if k != Key::Alt {
+            self.alt_pending = false;
+        }
         if k == Key::Shift {
             self.shift_held = true;
         }
@@ -920,6 +955,7 @@ impl Snipper {
             (Key::Space, false, _) => self.toolbar_visible = !self.toolbar_visible,
             (Key::Alt, ..) => {
                 self.magnifier_forced = true;
+                self.alt_pending = true;
             }
             (Key::Shift, false, true) if self.magnifier_rect().is_some() && !matches!(self.phase, Phase::Selecting { .. }) => {
                 self.format_index = (self.format_index + 1) % ColorFormat::ALL.len();
@@ -1156,15 +1192,11 @@ impl Snipper {
             f(&mut img, sk::Transform::from_translate(-rect.x as f32, -rect.y as f32));
             sp_image::composite::blend(work, &img, rect.x - o.0, rect.y - o.1, 255);
         };
-        if self.cfg.aux_lines && matches!(self.phase, Phase::Detect | Phase::Selecting { .. } | Phase::Pending { .. }) {
-            let p = ipt(self.pointer);
-            let b = self.bounds();
-            for r in [Rect::new(b.x, p.y, b.width, 1), Rect::new(p.x, b.y, 1, b.height)] {
-                layer(r, &mut |img, _| {
-                    let c = Rgba::rgba(theme.r, theme.g, theme.b, 160);
-                    *img = Image::filled(img.width(), img.height(), Order::Bgra, c);
-                });
-            }
+        for (r, alpha) in self.aux_lines() {
+            layer(r, &mut |img, _| {
+                let c = Rgba::rgba(theme.r, theme.g, theme.b, alpha);
+                *img = Image::filled(img.width(), img.height(), Order::Bgra, c);
+            });
         }
         if let Some(h) = self.highlight() {
             let bw = (self.cfg.border_width * scale).max(1.0);
@@ -1253,7 +1285,7 @@ impl Snipper {
                     }
                 }
             }
-            if self.cfg.magnifier_grid {
+            if self.cfg.magnifier_grid || self.aux_on {
                 for k in 0..=n {
                     for rc in [
                         sk::Rect::from_xywh((r.x + k * cell) as f32, r.y as f32, 1.0, (n * cell) as f32),

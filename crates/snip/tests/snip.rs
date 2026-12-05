@@ -164,3 +164,38 @@ fn damage_covers_what_changes() {
     assert!(rects.iter().any(|r| r.contains(Point::new(100, 100))));
     assert!(rects.iter().any(|r| r.contains(Point::new(175, 175))));
 }
+
+#[test]
+fn alt_tap_toggles_auxiliary_lines() {
+    let full = Rect::new(0, 0, W as i32, H as i32);
+    let render = |s: &Snipper| {
+        let mut f = Image::new(W, H, Order::Bgra);
+        s.render(&mut f, full, &BoxShaper);
+        f
+    };
+    // Reference: same cursor position, no lines.
+    let mut plain = snipper();
+    plain.handle(Input::Move(p(300.0, 600.0)));
+    let reference = render(&plain);
+
+    let mut s = snipper();
+    s.handle(Input::Move(p(300.0, 600.0)));
+    s.handle(Input::KeyDown(Key::Alt, Mods::ALT));
+    let fx = s.handle(Input::KeyUp(Key::Alt, Mods::NONE));
+    let rects: Vec<Rect> = fx.iter().filter_map(|e| if let Effect::Redraw(r) = e { Some(*r) } else { None }).collect();
+    assert!(rects.iter().any(|r| r.width == W as i32 && r.contains(Point::new(5, 600))), "{fx:?}");
+    let on = render(&s);
+    assert_ne!(on.pixel(5, 600), reference.pixel(5, 600), "horizontal line through the cursor");
+    assert_ne!(on.pixel(300, 5), reference.pixel(300, 5), "vertical line through the cursor");
+    assert_eq!(on.pixel(5, 590), reference.pixel(5, 590));
+    // Alt used as a modifier (with a click) does not toggle.
+    s.handle(Input::KeyDown(Key::Alt, Mods::ALT));
+    s.handle(Input::Wheel(p(300.0, 600.0), 1.0, Mods::ALT));
+    s.handle(Input::KeyDown(Key::Char('x'), Mods::ALT));
+    s.handle(Input::KeyUp(Key::Alt, Mods::NONE));
+    assert_ne!(render(&s).pixel(5, 600), reference.pixel(5, 600), "still on");
+    // A second tap hides them again.
+    s.handle(Input::KeyDown(Key::Alt, Mods::ALT));
+    s.handle(Input::KeyUp(Key::Alt, Mods::NONE));
+    assert_eq!(render(&s).pixel(5, 600), reference.pixel(5, 600));
+}

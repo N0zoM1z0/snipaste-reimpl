@@ -72,6 +72,8 @@ pub struct App {
     pub tray_added: bool,
     /// Kept-alive desktop duplication (`Snip/fast_capture`, single monitor).
     pub dupl: Option<sp_win::dxgi::Duplication>,
+    /// The snipping crosshair, made on first use (size, cursor).
+    pub crosshair: Option<(u32, HCURSOR)>,
 }
 
 thread_local! {
@@ -521,6 +523,36 @@ fn feed(hwnd: HWND, input: Input) {
     dispatch(hwnd, fx);
 }
 
+/// Sets the cursor for a shape: our crosshair for `Cross`, system cursors otherwise.
+fn apply_cursor(c: CursorShape) {
+    if c == CursorShape::Cross {
+        let cur = with_app(|a| {
+            let scale = a.snip.as_ref().and_then(|s| s.snipper.source().monitors.first().map(|m| m.scale)).unwrap_or(1.0);
+            let size = (32.0 * scale).round() as u32 | 1;
+            match a.crosshair {
+                Some((s, h)) if s == size => Some(h),
+                _ => {
+                    let h = crate::win::icon::crosshair_cursor(size, a.cfg.theme())?;
+                    a.crosshair = Some((size, h));
+                    Some(h)
+                }
+            }
+        })
+        .flatten();
+        if let Some(h) = cur {
+            unsafe {
+                SetCursor(h);
+            }
+            return;
+        }
+    }
+    unsafe {
+        if let Ok(h) = LoadCursorW(None, cursor_id(c)) {
+            SetCursor(h);
+        }
+    }
+}
+
 fn cursor_id(c: CursorShape) -> PCWSTR {
     match c {
         CursorShape::Arrow => IDC_ARROW,
@@ -548,11 +580,7 @@ pub fn dispatch(hwnd: HWND, fx: Vec<Effect>) {
                         s.cursor = c;
                     }
                 });
-                unsafe {
-                    if let Ok(h) = LoadCursorW(None, cursor_id(c)) {
-                        SetCursor(h);
-                    }
-                }
+                apply_cursor(c);
             }
             Effect::MoveCursor(dx, dy) => unsafe {
                 let mut p = POINT::default();
@@ -776,11 +804,7 @@ unsafe extern "system" fn snip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_ERASEBKGND => LRESULT(1),
         WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
             let c = with_app(|a| a.snip.as_ref().map(|s| s.cursor)).flatten().unwrap_or(CursorShape::Cross);
-            unsafe {
-                if let Ok(h) = LoadCursorW(None, cursor_id(c)) {
-                    SetCursor(h);
-                }
-            }
+            apply_cursor(c);
             LRESULT(1)
         }
         WM_MOUSEMOVE => {
