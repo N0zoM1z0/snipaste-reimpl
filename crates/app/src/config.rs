@@ -19,6 +19,10 @@ pub const HOTKEYS: &[(&str, &str, &[KeyChord])] = &[
     ("snip_and_copy", "Snip and copy", &[KeyChord::new(modifier::CTRL, 0x0100_0030)]),
     ("paste", "Paste", &[KeyChord::new(0, 0x0100_0032)]),
     ("hide", "Hide/Show all images", &[KeyChord::new(modifier::SHIFT, 0x0100_0032)]),
+    // Unassigned by default; the reference's key names are not confirmed.
+    ("switch_group", "Switch to another image group", &[]),
+    ("switch_group_prev", "Switch to the previous image group", &[]),
+    ("empty_group", "Empty the current image group", &[]),
 ];
 
 impl Config {

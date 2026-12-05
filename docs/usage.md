@@ -43,6 +43,15 @@ the annotation toolbar under the image: the snipping tools, undo/redo,
 save, and ✓ to finish; annotations are drawn in image pixels and follow
 zooming and rotation. Esc puts the tool down, a second Esc finishes.
 
+Image groups: the tray menu's Images submenu lists the groups (click to
+switch) and creates, renames, closes and cleans up groups; Manage groups
+opens the Group Manager (reorder, import/export `.zip`). A window's menu
+moves it to another group. Only the current group is on screen (and in
+memory); the others are kept in the history folder. Hotkeys
+`Hotkey/switch_group`, `switch_group_prev`, `empty_group` (unassigned)
+and the CLI commands `create-group`, `switch-group(s)`,
+`switch-group-prev`, `empty-group`, `show-group-manager` do the same.
+
 ## Command line
 
 The reference's grammar (`docs/reverse-engineering/02-command-line.md`),
@@ -88,6 +97,7 @@ loaded on first use (~0.1 s) and released after three idle minutes.
 ```text
 snipaste-reimpl --selftest-snip <dir>    snipping window on a hidden desktop, Quick Save checked
 snipaste-reimpl --selftest-pin           image windows on a hidden desktop (SP_SELFTEST_DIR=<dir> saves an annotated frame)
+snipaste-reimpl --selftest-groups        image groups on a hidden desktop (SP_SELFTEST_DIR=<dir> saves the Group Manager)
 snipaste-reimpl --selftest-ocr [models]  Windows OCR and the built-in engine on rendered text
 snipaste-reimpl --selftest-prefs <png>   picture of the Preferences window
 snipaste-reimpl --bench-capture [N]      timings of a snip start (captures into memory only)

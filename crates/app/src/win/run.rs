@@ -16,6 +16,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("--bench-capture") => return crate::win::bench::capture(&args[1..]),
         Some("--selftest-snip") => return crate::win::bench::selftest_snip(&args[1..]),
         Some("--selftest-pin") => return crate::win::bench::selftest_pin(&args[1..]),
+        Some("--selftest-groups") => return crate::win::bench::selftest_groups(&args[1..]),
         Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(&args[1..]),
         Some("--selftest-prefs") => return crate::win::bench::selftest_prefs(&args[1..]),
         _ => {}
@@ -82,7 +83,7 @@ pub fn main(args: Vec<String>) -> i32 {
         app::add_tray(&mut a);
     }
     app::install(a);
-    crate::win::pins::restore_session();
+    crate::win::groups::init();
     let mut m = MSG::default();
     unsafe {
         while GetMessageW(&mut m, None, 0, 0).as_bool() {

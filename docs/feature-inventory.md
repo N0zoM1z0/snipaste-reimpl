@@ -65,8 +65,8 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Esc / Shift+Esc actions; configurable mouse actions | Esc actions: Pro | P3 | done (defaults) |
 | | Virtual desktops: assign, all desktops | assign: Pro | P4 | open |
 | | Hide other images for now / show hidden | Pro | P3 | open |
-| **Groups** | Create, rename, switch (next/prev/name/list), empty, close, flash after switch | | P3 | open |
-| | Group manager, import/export `.zip`, remove empty | manager: Pro | P3 | open |
+| **Groups** | Create, rename, switch (next/prev/name/list), empty, close, flash after switch | | P3 | done (tray "Images" menu, window menu "Move to group", CLI, hotkeys; idle groups live on disk) |
+| | Group manager, import/export `.zip`, remove empty | manager: Pro | P3 | done (our archive format; importing the reference's `.zip` open) |
 | | Session backup and restore; restore off-screen images | | P3 | done (own format) |
 | **Recognition** | OCR (Windows OCR, Tesseract, Baidu; macOS Vision later) | Pro | P5 | done (built-in PP-OCR via rten, Windows OCR, Tesseract; Baidu dropped: an offline engine instead) |
 | | QR / barcode scan on screen and from files | Pro | P5 | done (rxing) |

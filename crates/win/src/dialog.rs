@@ -1,9 +1,12 @@
-//! The system "Save As" dialog.
+//! The system "Save As" and "Open" dialogs.
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
+use windows::Win32::UI::Shell::{
+    FOS_FILEMUSTEXIST, FOS_OVERWRITEPROMPT, FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
+    SIGDN_FILESYSPATH,
+};
 use windows::core::{HSTRING, PCWSTR};
 
 /// Asks for a file name; `None` when cancelled.
@@ -36,6 +39,47 @@ pub fn save_as(owner: HWND, folder: &str, file_name: &str, default_ext: &str) ->
         }
         dlg.Show(owner).ok()?;
         let item = dlg.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+/// Asks for a file name to save under with one file type (`("ZIP archive", "zip")`).
+pub fn save_file(owner: HWND, file_name: &str, kind: (&str, &str)) -> Option<String> {
+    let (name, spec) = (HSTRING::from(kind.0), HSTRING::from(format!("*.{}", kind.1)));
+    let specs = [COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }];
+    unsafe {
+        let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetFileTypes(&specs);
+        let _ = dlg.SetDefaultExtension(&HSTRING::from(kind.1));
+        let _ = dlg.SetFileName(&HSTRING::from(file_name));
+        if let Ok(opts) = dlg.GetOptions() {
+            let _ = dlg.SetOptions(opts | FOS_OVERWRITEPROMPT);
+        }
+        dlg.Show(owner).ok()?;
+        result_path(&dlg.GetResult().ok()?)
+    }
+}
+
+/// Asks for an existing file of one type (`("ZIP archive", "zip")`).
+pub fn open_file(owner: HWND, kind: (&str, &str)) -> Option<String> {
+    let (name, spec) = (HSTRING::from(kind.0), HSTRING::from(format!("*.{}", kind.1)));
+    let specs = [COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }];
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetFileTypes(&specs);
+        if let Ok(opts) = dlg.GetOptions() {
+            let _ = dlg.SetOptions(opts | FOS_FILEMUSTEXIST);
+        }
+        dlg.Show(owner).ok()?;
+        result_path(&dlg.GetResult().ok()?)
+    }
+}
+
+unsafe fn result_path(item: &IShellItem) -> Option<String> {
+    unsafe {
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const _));

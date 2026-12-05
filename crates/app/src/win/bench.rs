@@ -104,11 +104,36 @@ fn lp(x: i32, y: i32) -> LPARAM {
 }
 
 /// Opens Preferences on a hidden desktop and saves a picture of it.
+/// A picture of a window (works on hidden desktops), opaque RGBA.
+fn capture_window(hwnd: HWND) -> Option<Image> {
+    use windows::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
+    unsafe {
+        let mut rc = windows::Win32::Foundation::RECT::default();
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        let screen = GetDC(HWND::default());
+        let dc = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, bmp);
+        let _ = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(2));
+        let mut bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        GetDIBits(dc, bmp, 0, h as u32, Some(data.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(dc);
+        ReleaseDC(HWND::default(), screen);
+        for px in data.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        Some(Image::from_raw(w as u32, h as u32, Order::Bgra, data)?.converted(Order::Rgba))
+    }
+}
+
 pub fn selftest_prefs(args: &[String]) -> i32 {
     let out = args.first().cloned().unwrap_or_else(|| "prefs.png".into());
     let r = std::thread::spawn(move || -> Result<String, String> {
-        use windows::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS};
-        use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
         unsafe {
             let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-prefs-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).map_err(|e| e.to_string())?;
             SetThreadDesktop(desk).map_err(|e| e.to_string())?;
@@ -131,25 +156,8 @@ pub fn selftest_prefs(args: &[String]) -> i32 {
             });
             crate::win::prefs::open();
             let hwnd = crate::win::prefs::window().ok_or("no window")?;
-            let mut rc = windows::Win32::Foundation::RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
-            let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
-            let screen = GetDC(HWND::default());
-            let dc = CreateCompatibleDC(screen);
-            let bmp = CreateCompatibleBitmap(screen, w, h);
-            let old = SelectObject(dc, bmp);
-            let _ = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(2));
-            let mut bmi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
-            let mut data = vec![0u8; (w * h * 4) as usize];
-            GetDIBits(dc, bmp, 0, h as u32, Some(data.as_mut_ptr().cast()), &mut bmi, DIB_RGB_COLORS);
-            SelectObject(dc, old);
-            let _ = DeleteObject(bmp);
-            let _ = DeleteDC(dc);
-            ReleaseDC(HWND::default(), screen);
-            for px in data.chunks_exact_mut(4) {
-                px[3] = 255;
-            }
-            let img = Image::from_raw(w as u32, h as u32, Order::Bgra, data).ok_or("size")?.converted(Order::Rgba);
+            let img = capture_window(hwnd).ok_or("capture failed")?;
+            let (w, h) = (img.width(), img.height());
             std::fs::write(&out, sp_image::codec::encode_png(&img, &Default::default()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             let _ = CloseDesktop(desk);
             Ok(format!("preferences window {w}x{h} saved to {out}"))
@@ -209,12 +217,22 @@ pub fn selftest_ocr(args: &[String]) -> i32 {
 
 /// Pins on a hidden desktop: zoom, rotate, close/recover, destroy, text pins.
 pub fn selftest_pin(_args: &[String]) -> i32 {
+    on_hidden_desktop("pin", run_pin_selftest)
+}
+
+/// Image groups on a hidden desktop; records go to a temporary folder.
+pub fn selftest_groups(_args: &[String]) -> i32 {
+    on_hidden_desktop("groups", run_groups_selftest)
+}
+
+/// Runs `f` on a thread attached to a new, invisible desktop and reports.
+fn on_hidden_desktop(name: &'static str, f: fn() -> Result<String, String>) -> i32 {
     let handle = std::thread::spawn(move || -> Result<String, String> {
         unsafe {
-            let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-pin-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None)
+            let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-{name}-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None)
                 .map_err(|e| format!("CreateDesktopW: {e}"))?;
             SetThreadDesktop(desk).map_err(|e| format!("SetThreadDesktop: {e}"))?;
-            let r = run_pin_selftest();
+            let r = f();
             let _ = CloseDesktop(desk);
             r
         }
@@ -235,11 +253,9 @@ pub fn selftest_pin(_args: &[String]) -> i32 {
     }
 }
 
-fn run_pin_selftest() -> Result<String, String> {
+/// Installs an app state for self-tests (test mode: no tray, no history).
+fn install_test_app() -> Result<(), String> {
     use crate::win::app::{self, App};
-    use crate::win::pins;
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, WM_KEYDOWN, WM_MOUSEWHEEL};
     let (msg, snip_hwnd) = app::create_windows().map_err(|e| e.to_string())?;
     let cfg = crate::config::Config { settings: sp_settings::Settings::in_memory(), app_dir: std::env::temp_dir() };
     app::install(App {
@@ -257,6 +273,14 @@ fn run_pin_selftest() -> Result<String, String> {
         dupl: None,
         crosshair: None,
     });
+    Ok(())
+}
+
+fn run_pin_selftest() -> Result<String, String> {
+    use crate::win::pins;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, WM_KEYDOWN, WM_MOUSEWHEEL};
+    install_test_app()?;
     let mut img = Image::new(200, 100, Order::Bgra);
     for y in 0..100 {
         for x in 0..200 {
@@ -505,4 +529,73 @@ fn run_selftest(out: &std::path::Path) -> Result<String, String> {
         text.height,
         text.data.iter().filter(|&&v| v > 128).count()
     ))
+}
+
+fn run_groups_selftest() -> Result<String, String> {
+    use crate::win::{groups, pins};
+    install_test_app()?;
+    let dir = std::env::temp_dir().join(format!("sp-selftest-groups-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let result = (|| -> Result<String, String> {
+        groups::test_reset(Some(dir.clone()));
+        groups::init();
+        let names = |want: &[(&str, usize, bool)]| -> Result<(), String> {
+            let got = groups::test_names();
+            let got_ref: Vec<(&str, usize, bool)> = got.iter().map(|(n, c, cur)| (n.as_str(), *c, *cur)).collect();
+            if got_ref != want { Err(format!("groups {got_ref:?}, expected {want:?}")) } else { Ok(()) }
+        };
+        names(&[("Default", 0, true)])?;
+        let img = |shade: u8| Image::filled(120, 80, Order::Bgra, Rgba::rgb(shade, 100, 200));
+        pins::pin_image(img(10), Some(Point::new(100, 100)));
+        pins::pin_image(img(20), Some(Point::new(300, 100)));
+        groups::create(Some("Work".into()), true).ok_or("create failed")?;
+        names(&[("Default", 2, false), ("Work", 0, true)])?;
+        pins::pin_image(img(30), Some(Point::new(500, 100)));
+        groups::switch_prev();
+        names(&[("Default", 2, true), ("Work", 1, false)])?;
+        if pins::test_state().len() != 2 {
+            return Err("Default's windows were not reopened".into());
+        }
+        // Move a window to Work.
+        let hwnd = pins::test_state()[0].0;
+        groups::move_pin(hwnd, Some(1));
+        names(&[("Default", 1, true), ("Work", 2, false)])?;
+        // Export both groups and import them back (names made unique).
+        let zip = dir.join("groups.zip");
+        groups::export(&[0, 1], &zip).map_err(|e| e.to_string())?;
+        let first = groups::import(&zip)?;
+        names(&[("Default", 1, true), ("Work", 2, false), ("Default (2)", 1, false), ("Work (2)", 2, false)])?;
+        if first != 2 {
+            return Err(format!("first imported group {first}"));
+        }
+        groups::close_group(3, false);
+        groups::create(Some("Empty".into()), false);
+        groups::remove_empty();
+        names(&[("Default", 1, true), ("Work", 2, false), ("Default (2)", 1, false)])?;
+        // A restart: everything comes back from disk.
+        groups::switch_named(Some("Work".into()));
+        groups::flush();
+        pins::take_all();
+        groups::test_reset(Some(dir.clone()));
+        groups::init();
+        names(&[("Default", 1, false), ("Work", 2, true), ("Default (2)", 1, false)])?;
+        if pins::test_state().len() != 2 {
+            return Err("windows not restored after a restart".into());
+        }
+        if let Some(out) = std::env::var_os("SP_SELFTEST_DIR") {
+            groups::manager();
+            let shot = groups::test_manager_window().and_then(capture_window).ok_or("no manager window")?;
+            let png = sp_image::codec::encode_png(&shot, &Default::default()).map_err(|e| e.to_string())?;
+            std::fs::write(std::path::Path::new(&out).join("group_manager.png"), png).map_err(|e| e.to_string())?;
+        }
+        groups::empty_current();
+        // Closed like Esc: recoverable up to Paste/max_hidden (default 1).
+        if pins::shown_count() != 0 || pins::test_closed() != 1 {
+            return Err(format!("empty-group: {} windows left, {} recoverable", pins::shown_count(), pins::test_closed()));
+        }
+        Ok("groups selftest ok: create, switch, move, export + import, close, remove empty, restart, empty".into())
+    })();
+    groups::test_reset(None);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
 }

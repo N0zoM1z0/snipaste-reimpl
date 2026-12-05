@@ -9,6 +9,9 @@ rust-version.workspace = true
 
 [dependencies]
 sp-core.workspace = true
+# Already in the tree through png; used by the small ZIP module.
+crc32fast = "1"
+miniz_oxide = "0.8"
 
 [lints]
 workspace = true

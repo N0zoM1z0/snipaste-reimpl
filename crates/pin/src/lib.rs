@@ -8,6 +8,9 @@
 //! same window; input is mapped back through zoom, flips and rotation, and
 //! annotations are drawn in image pixels (they follow later zooming).
 
+pub mod groups;
+pub mod session;
+
 use sp_core::{Point, Rect, Rgba};
 use sp_image::resample::{Filter, resize};
 use sp_image::{Image, Order};

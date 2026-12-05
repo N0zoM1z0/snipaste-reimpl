@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 sp-core.workspace = true
+sp-formats.workspace = true
 sp-image.workspace = true
 sp-paint.workspace = true
 sp-snip.workspace = true

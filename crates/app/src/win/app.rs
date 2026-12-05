@@ -37,6 +37,9 @@ pub enum Global {
     Paste,
     HideShow,
     ClickThrough,
+    SwitchGroup,
+    SwitchGroupPrev,
+    EmptyGroup,
 }
 
 pub struct SnipSession {
@@ -133,6 +136,9 @@ pub fn register_hotkeys(app: &mut App) -> Vec<String> {
         ("paste", Global::Paste),
         ("hide", Global::HideShow),
         ("click_through", Global::ClickThrough),
+        ("switch_group", Global::SwitchGroup),
+        ("switch_group_prev", Global::SwitchGroupPrev),
+        ("empty_group", Global::EmptyGroup),
     ];
     let mut id = 1;
     for (name, g) in actions {
@@ -197,6 +203,9 @@ unsafe extern "system" fn msg_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 }
                 Some(Global::Paste) | Some(Global::HideShow) => crate::win::pins::on_global(g.unwrap()),
                 Some(Global::ClickThrough) => crate::win::pins::toggle_click_through_at_cursor(),
+                Some(Global::SwitchGroup) => crate::win::groups::switch_next(),
+                Some(Global::SwitchGroupPrev) => crate::win::groups::switch_prev(),
+                Some(Global::EmptyGroup) => crate::win::groups::empty_current(),
                 None => {}
             }
             LRESULT(0)
@@ -248,6 +257,8 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, 1, w!("Snip"));
         let _ = AppendMenuW(menu, MF_STRING, 2, w!("Paste"));
         let _ = AppendMenuW(menu, MF_STRING, 3, w!("Hide/Show images"));
+        let images = crate::win::groups::tray_submenu();
+        let _ = AppendMenuW(menu, MF_POPUP, images.0 as usize, w!("Images"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 5, w!("Preferences..."));
         let _ = AppendMenuW(menu, MF_STRING, 4, w!("Open config file"));
@@ -265,12 +276,15 @@ fn tray_menu(hwnd: HWND) {
             4 => crate::win::commands::open_config(),
             5 => crate::win::prefs::open(),
             9 => quit(),
+            id if (crate::win::groups::TRAY_BASE..=crate::win::groups::TRAY_LAST).contains(&(id as usize)) => crate::win::groups::on_tray_command(id as usize),
             _ => {}
         }
     }
 }
 
 pub fn quit() {
+    // The last background save of the windows may still be running.
+    crate::win::groups::flush();
     with_app(|a| {
         unregister_hotkeys(a);
         remove_tray(a);

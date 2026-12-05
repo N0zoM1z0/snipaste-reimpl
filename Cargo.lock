@@ -944,6 +944,8 @@ version = "0.1.0"
 name = "sp-formats"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
+ "miniz_oxide 0.8.9",
  "sp-core",
 ]
 
@@ -988,6 +990,7 @@ name = "sp-pin"
 version = "0.1.0"
 dependencies = [
  "sp-core",
+ "sp-formats",
  "sp-image",
  "sp-paint",
  "sp-snip",

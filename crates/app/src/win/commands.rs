@@ -295,15 +295,16 @@ pub fn run(c: Command) {
             let _ = std::process::Command::new("explorer.exe").arg("https://github.com/N0zoM1z0/snipaste-reimpl").spawn();
         }
         Command::ShowTrayMenu => app::show_tray_menu(),
-        // Groups and hot corners land with the group manager; the purchase dialog does not exist.
-        Command::CreateGroup(_)
-        | Command::SwitchGroups
-        | Command::SwitchGroup(_)
-        | Command::SwitchGroupPrev
-        | Command::EmptyGroup
-        | Command::ShowGroupManager
-        | Command::HotCorners(_)
-        | Command::ShowPurchaseDialog => {}
+        Command::CreateGroup(name) => {
+            crate::win::groups::create(name, false);
+        }
+        Command::SwitchGroups => crate::win::groups::switcher(),
+        Command::SwitchGroup(name) => crate::win::groups::switch_named(name),
+        Command::SwitchGroupPrev => crate::win::groups::switch_prev(),
+        Command::EmptyGroup => crate::win::groups::empty_current(),
+        Command::ShowGroupManager => crate::win::groups::manager(),
+        // Hot corners land later; the purchase dialog does not exist.
+        Command::HotCorners(_) | Command::ShowPurchaseDialog => {}
         Command::Snip(_) | Command::Paste(_) | Command::ToggleImages | Command::Exit => {}
     }
 }

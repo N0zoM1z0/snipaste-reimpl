@@ -51,9 +51,10 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 - [x] Clipboard → image: PNG, DIB/DIBV5, copied files, color values (color card), text and HTML (as text).
 - [x] Close and recover on paste, destroy, hide/show all, session restore.
 - [x] Annotating image windows (Space / menu): the snipping window's editor (`sp_snip::editor::Annotator`) in image pixels, toolbar inside the same layered window, input mapped through zoom, flips and rotation; text through a shared native text box.
-- [ ] Rich HTML rendering (`sp-text`), GIF/APNG playback, drag and drop, crop, multi-selection, magnetic attach, image groups and the group manager.
+- [x] Image groups: create (named, optionally activated), rename, switch (next, previous, by name, from a list), empty, close, remove empty groups, move a window to a group, flash after switching; Group Manager with reordering and `.zip` import/export; only the current group in memory.
+- [ ] Rich HTML rendering (`sp-text`), GIF/APNG playback, drag and drop, crop, multi-selection, magnetic attach, importing the reference's group archives.
 
-**Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins, annotation with real mouse/keyboard messages and the text box).
+**Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins, annotation with real mouse/keyboard messages and the text box); `--selftest-groups` ✔ (create, switch, move, export + import, close, remove empty, restart from disk, empty).
 
 ## P4 — Shell and integration — core done
 

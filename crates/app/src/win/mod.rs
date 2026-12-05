@@ -3,6 +3,8 @@
 pub mod app;
 pub mod bench;
 pub mod commands;
+pub mod dialogs;
+pub mod groups;
 pub mod icon;
 pub mod keys;
 pub mod output;

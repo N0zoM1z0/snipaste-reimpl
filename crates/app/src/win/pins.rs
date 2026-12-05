@@ -117,7 +117,7 @@ fn present_frame(hwnd: HWND, frame: &Image, at: Point, alpha: u8) {
     }
 }
 
-fn create_window(pin: Pin) -> HWND {
+fn create_window(pin: Pin, flash: bool) -> HWND {
     register_class();
     let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
     if pin.topmost {
@@ -139,13 +139,24 @@ fn create_window(pin: Pin) -> HWND {
         let _ = SetForegroundWindow(hwnd);
     }
     with_pins(|p| p.shown.push(PinWin { hwnd, pin, cursor: sp_snip::CursorShape::Move }));
-    if with_app(|a| a.cfg.settings.bool("Paste/flash_on_pasted", true)).unwrap_or(true) {
-        with_pins(|p| p.flashing.push((hwnd, 6)));
-        unsafe {
-            SetTimer(hwnd, FLASH_TIMER, 140, None);
-        }
+    if flash {
+        start_flash(hwnd);
     }
     hwnd
+}
+
+fn start_flash(hwnd: HWND) {
+    with_pins(|p| {
+        p.flashing.retain(|(h, _)| *h != hwnd);
+        p.flashing.push((hwnd, 6));
+    });
+    unsafe {
+        SetTimer(hwnd, FLASH_TIMER, 140, None);
+    }
+}
+
+fn flash_on_paste() -> bool {
+    with_app(|a| a.cfg.settings.bool("Paste/flash_on_pasted", true)).unwrap_or(true)
 }
 
 const FLASH_TIMER: usize = 1;
@@ -207,7 +218,7 @@ fn pin_with_source(img: Image, source: Source, at: Option<Point>) {
     if with_pins(|p| p.hidden).unwrap_or(false) {
         set_hidden(false);
     }
-    create_window(pin);
+    create_window(pin, flash_on_paste());
     save_session();
 }
 
@@ -215,7 +226,8 @@ fn pin_with_source(img: Image, source: Source, at: Option<Point>) {
 pub fn paste_clipboard() {
     // A closed pin comes back first.
     if let Some(pin) = with_pins(|p| p.closed.pop()).flatten() {
-        create_window(pin);
+        create_window(pin, flash_on_paste());
+        save_session();
         return;
     }
     let owner = with_app(|a| a.msg).unwrap_or_default();
@@ -560,6 +572,8 @@ fn menu(hwnd: HWND, at: Point) {
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Copy\tCtrl+C"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Save image as...\tCtrl+S"));
         let _ = AppendMenuW(m, MF_STRING | check(annotating), 3, w!("Annotate\tSpace"));
+        let groups = crate::win::groups::move_submenu();
+        let _ = AppendMenuW(m, MF_POPUP, groups.0 as usize, w!("Move to group"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let zoom = CreatePopupMenu().unwrap_or_default();
         for (id, label) in [(30, w!("33.3%")), (31, w!("50%")), (32, w!("100%")), (33, w!("200%"))] {
@@ -595,6 +609,10 @@ fn menu(hwnd: HWND, at: Point) {
         match cmd {
             1 => run_effects(hwnd, vec![PinEffect::Copy]),
             2 => run_effects(hwnd, vec![PinEffect::Save]),
+            id if id as usize == crate::win::groups::MOVE_NEW => crate::win::groups::move_pin(hwnd, None),
+            id if (crate::win::groups::MOVE_BASE..crate::win::groups::MOVE_NEW).contains(&(id as usize)) => {
+                crate::win::groups::move_pin(hwnd, Some(id as usize - crate::win::groups::MOVE_BASE))
+            }
             3 => {
                 with_pins(|p| {
                     if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
@@ -750,80 +768,93 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 
 // ---- session restore ----
 
-const SESSION_MAGIC: &[u8; 4] = b"SPPN";
-
-fn session_path() -> Option<std::path::PathBuf> {
-    with_app(|a| if a.test_mode || !a.cfg.settings.bool("auto_backup", true) { None } else { Some(a.cfg.history_dir().join("pins.sprec")) }).flatten()
-}
-
-/// Writes all shown pins (image, position, view state, annotations).
+/// Saves the current group's windows (in the background).
 pub fn save_session() {
-    let Some(path) = session_path() else { return };
+    let Some(path) = crate::win::groups::current_record_path() else { return };
     let pins: Vec<Pin> = with_pins(|p| p.shown.iter().map(|w| snapshot(&w.pin)).collect()).unwrap_or_default();
+    let seq = crate::win::groups::next_seq();
     std::thread::spawn(move || {
-        use sp_formats::datastream::Writer;
-        let mut w = Writer::new();
-        w.buf.extend_from_slice(SESSION_MAGIC);
-        w.u32(1).u32(pins.len() as u32);
-        for p in &pins {
-            let png = sp_image::codec::encode_png(&p.image, &sp_image::codec::PngOptions { compression: sp_image::codec::PngCompression::Fast, drop_opaque_alpha: false, ..Default::default() })
-                .unwrap_or_default();
-            w.qbytearray(Some(&png)).i32(p.pos.x).i32(p.pos.y).f64(f64::from(p.zoom)).u8(p.opacity).u32(p.rotation);
-            w.bool(p.flip_h).bool(p.flip_v).bool(p.inverted).bool(p.grayscale).bool(p.smooth).bool(p.shadow).bool(p.thumbnail).bool(p.topmost);
-            w.qbytearray(Some(&sp_paint::codec::encode(p.scene.items().map(|(_, i)| i))));
-        }
-        if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, &w.buf).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        let data = sp_pin::session::encode(pins.iter());
+        crate::win::groups::write_record(&path, &data, seq);
     });
 }
 
-/// Re-creates the pins of the last session.
-pub fn restore_session() {
-    use sp_formats::datastream::Reader;
-    let Some(path) = session_path() else { return };
-    let Ok(data) = std::fs::read(&path) else { return };
-    if data.get(..4) != Some(SESSION_MAGIC.as_slice()) {
-        return;
-    }
-    let mut r = Reader::new(&data[4..]);
-    let parse = |r: &mut Reader| -> Option<Pin> {
-        let png = r.qbytearray().ok()??;
-        let img = sp_image::codec::decode(png).ok()?.converted(Order::Bgra);
-        let mut p = Pin::new(img, Source::Image, Point::new(r.i32().ok()?, r.i32().ok()?));
-        p.zoom = r.f64().ok()? as f32;
-        p.opacity = r.u8().ok()?;
-        p.rotation = r.u32().ok()?;
-        p.flip_h = r.bool().ok()?;
-        p.flip_v = r.bool().ok()?;
-        p.inverted = r.bool().ok()?;
-        p.grayscale = r.bool().ok()?;
-        p.smooth = r.bool().ok()?;
-        p.shadow = r.bool().ok()?;
-        p.thumbnail = r.bool().ok()?;
-        p.topmost = r.bool().ok()?;
-        for it in sp_paint::codec::decode(r.qbytearray().ok()??).ok()? {
-            p.scene.add(it);
+/// The current windows as a record (synchronously, for group switches).
+pub fn encode_shown() -> Vec<u8> {
+    with_pins(|p| sp_pin::session::encode(p.shown.iter().map(|w| &w.pin))).unwrap_or_default()
+}
+
+pub fn shown_count() -> usize {
+    with_pins(|p| p.shown.len()).unwrap_or(0)
+}
+
+/// Closes every window without keeping it for recovery (group switch).
+pub fn take_all() -> Vec<Pin> {
+    let wins: Vec<PinWin> = with_pins(|p| {
+        p.flashing.clear();
+        p.closed.clear();
+        std::mem::take(&mut p.shown)
+    })
+    .unwrap_or_default();
+    let mut out = Vec::with_capacity(wins.len());
+    for w in wins {
+        if crate::win::textbox::owner() == Some(w.hwnd) {
+            crate::win::textbox::discard();
         }
+        unsafe {
+            let _ = KillTimer(w.hwnd, FLASH_TIMER);
+            let _ = DestroyWindow(w.hwnd);
+        }
+        let mut pin = w.pin;
+        pin.set_annotating(false);
+        out.push(pin);
+    }
+    out
+}
+
+/// Opens windows for restored or switched-to pins.
+pub fn open_all(pins: Vec<Pin>, flash: bool) {
+    if with_pins(|p| p.hidden).unwrap_or(false) {
+        set_hidden(false);
+    }
+    let theme = with_app(|a| a.cfg.theme());
+    for mut p in pins {
         p.background = Background::Transparent;
-        p.theme = with_app(|a| a.cfg.theme()).unwrap_or(p.theme);
-        Some(p)
-    };
-    if r.u32().ok() != Some(1) {
-        return;
-    }
-    let n = r.u32().unwrap_or(0);
-    for _ in 0..n {
-        match parse(&mut r) {
-            Some(p) => {
-                create_window(p);
-            }
-            None => break,
+        if let Some(t) = theme {
+            p.theme = t;
         }
+        let r = p.image_rect();
+        (p.screen, p.scale) = sp_win::screen::work_area_at(Point::new(r.x + r.width / 2, r.y + r.height / 2));
+        create_window(p, flash);
+    }
+}
+
+/// Takes one window out (moving it to another group).
+pub fn remove(hwnd: HWND) -> Option<Pin> {
+    let w = with_pins(|p| {
+        let i = p.shown.iter().position(|w| w.hwnd == hwnd)?;
+        p.flashing.retain(|(h, _)| *h != hwnd);
+        Some(p.shown.remove(i))
+    })
+    .flatten()?;
+    if crate::win::textbox::owner() == Some(hwnd) {
+        crate::win::textbox::discard();
+    }
+    unsafe {
+        let _ = KillTimer(hwnd, FLASH_TIMER);
+        let _ = DestroyWindow(hwnd);
+    }
+    let mut pin = w.pin;
+    pin.set_annotating(false);
+    save_session();
+    Some(pin)
+}
+
+/// Closes every window of the current group (recoverable with paste).
+pub fn close_all() {
+    let hwnds: Vec<HWND> = with_pins(|p| p.shown.iter().map(|w| w.hwnd).collect()).unwrap_or_default();
+    for h in hwnds {
+        close(h, false);
     }
 }
 
