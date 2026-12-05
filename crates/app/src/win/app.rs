@@ -322,6 +322,7 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 5, w!("Preferences..."));
         let _ = AppendMenuW(menu, MF_STRING, 4, w!("Open config file"));
+        let _ = AppendMenuW(menu, MF_STRING, 6, w!("Import snip history from Snipaste..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, 9, w!("Quit"));
         let mut p = POINT::default();
@@ -335,6 +336,7 @@ fn tray_menu(hwnd: HWND) {
             3 => crate::win::pins::on_global(Global::HideShow),
             4 => crate::win::commands::open_config(),
             5 => crate::win::prefs::open(),
+            6 => import_history(),
             9 => quit(),
             id if (crate::win::groups::TRAY_BASE..=crate::win::groups::TRAY_LAST).contains(&(id as usize)) => crate::win::groups::on_tray_command(id as usize),
             _ => {}
@@ -351,6 +353,20 @@ pub fn quit() {
         let _ = a.cfg.settings.save();
     });
     unsafe { PostQuitMessage(0) };
+}
+
+/// "Import snip history from Snipaste…": the reference's `.sp1` records
+/// become ours (in the background; a notification tells the result).
+fn import_history() {
+    let Some(src) = sp_win::dialog::pick_folder(HWND::default(), "") else { return };
+    let Some((dst, keep)) = with_app(|a| (a.cfg.history_dir().join("snip"), a.cfg.max_history().max(1))) else { return };
+    let vs = sp_win::screen::virtual_screen();
+    std::thread::spawn(move || {
+        let (done, skipped) = crate::history::import_reference(std::path::Path::new(&src), &dst, keep, (vs.x, vs.y));
+        crate::log!("import: {done} record(s) from {src}, {skipped} skipped");
+        let text = if done == 0 { format!("No snip records found in {src}.") } else { format!("{done} snip record(s) imported; press , and . while snipping to see them.") };
+        crate::win::commands::run_on_ui(move || crate::win::commands::notify("Import", &text));
+    });
 }
 
 /// Commands forwarded by later invocations.
@@ -768,6 +784,15 @@ pub fn dispatch(hwnd: HWND, fx: Vec<Effect>) {
                     a.cfg.settings.set_string(key, &value);
                     let _ = a.cfg.settings.save();
                 });
+            }
+            Effect::PickColor(c) => {
+                if let Some(c) = crate::win::dialogs::pick_color(hwnd, c) {
+                    feed(hwnd, Input::ColorPicked(c));
+                }
+                unsafe {
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = SetFocus(hwnd);
+                }
             }
             Effect::EditSize(w, h) => {
                 if let Some((v, _)) = crate::win::dialogs::prompt("Size", "Width × height (px):", &format!("{w} × {h}"), None) {

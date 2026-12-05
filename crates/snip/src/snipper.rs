@@ -66,6 +66,8 @@ pub struct SnipConfig {
     pub size_unit: SizeUnit,
     /// Locked aspect ratio, width / height (`Snip/aspect_ratio`).
     pub aspect: Option<f32>,
+    /// Tool picked up as soon as an area is selected (`Snip/default_tool`).
+    pub default_tool: Option<Tool>,
 }
 
 /// Units of the size label: pixels, device-independent pixels, points.
@@ -159,6 +161,7 @@ impl Default for SnipConfig {
             no_aux_toggle: false,
             size_unit: SizeUnit::Px,
             aspect: None,
+            default_tool: None,
         }
     }
 }
@@ -219,6 +222,8 @@ pub enum Effect {
     Remember(&'static str, String),
     /// Ask for the selection's size (px); answered with `Input::SetSize`.
     EditSize(u32, u32),
+    /// Show the colour dialog (current colour); answered with `Input::ColorPicked`.
+    PickColor(Rgba),
     /// Send `Input::Tick` after this many milliseconds (animations, re-checks).
     Wake(u32),
 }
@@ -775,6 +780,10 @@ impl Snipper {
             }
             Input::Tick(now) => self.on_tick(now, &mut fx),
             Input::SetSize(w, h) => self.set_size(w, h, &mut fx),
+            Input::ColorPicked(c) => {
+                self.editor.set_color(c);
+                fx.push(Effect::Redraw(self.bounds()));
+            }
         }
         let mut damage = self.damage(before);
         if self.scene.len() != scene_before || matches!(fx.last(), Some(Effect::Redraw(_))) {
@@ -959,6 +968,13 @@ impl Snipper {
         fx.push(Effect::Redraw(lp.all.inflate((40.0 * self.scale()) as i32)));
     }
 
+    /// A new selection picks up the default annotation tool.
+    fn take_default_tool(&mut self) {
+        if let (Some(t), None, true) = (self.cfg.default_tool, self.editor.tool(), self.scene.is_empty()) {
+            self.editor.set_tool(&mut self.scene, Some(t));
+        }
+    }
+
     /// `Input::SetSize`: the selection takes the typed size, kept on screen.
     fn set_size(&mut self, w: u32, h: u32, fx: &mut Vec<Effect>) {
         let Some(s) = self.selection else { return };
@@ -1043,6 +1059,12 @@ impl Snipper {
             }
             if let Some(pb) = self.propbar(&tb) {
                 if let Some(prop) = pb.hit(ip.x, ip.y) {
+                    if prop == Prop::Custom {
+                        if let Some(t) = self.editor.tool() {
+                            fx.push(Effect::PickColor(self.style(t).color));
+                        }
+                        return;
+                    }
                     self.editor.prop(prop);
                     return;
                 }
@@ -1093,11 +1115,17 @@ impl Snipper {
                 if let Some(h) = self.hover {
                     self.selection = Some(h);
                     self.phase = Phase::Selected;
+                    self.take_default_tool();
                 } else {
                     self.phase = Phase::Detect;
                 }
             }
-            Phase::Selecting { .. } | Phase::Moving { .. } | Phase::Resizing { .. } => {
+            Phase::Selecting { .. } => {
+                self.phase = Phase::Selected;
+                self.record_area();
+                self.take_default_tool();
+            }
+            Phase::Moving { .. } | Phase::Resizing { .. } => {
                 self.phase = Phase::Selected;
                 self.record_area();
             }

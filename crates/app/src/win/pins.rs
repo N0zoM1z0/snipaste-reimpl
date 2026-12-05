@@ -972,6 +972,11 @@ fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
             }
             PinEffect::Menu(p) => menu(hwnd, p),
             PinEffect::OpenPreferences => crate::win::prefs::open(),
+            PinEffect::PickColor(c) => {
+                if let Some(c) = crate::win::dialogs::pick_color(hwnd, c) {
+                    handle(hwnd, Input::ColorPicked(c));
+                }
+            }
             PinEffect::Cursor(c) => {
                 let scale = with_pins(|p| {
                     let w = p.shown.iter_mut().find(|w| w.hwnd == hwnd)?;

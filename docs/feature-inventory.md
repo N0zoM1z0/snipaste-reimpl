@@ -47,10 +47,10 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Eraser (brush, rectangle, ellipse, rotatable, re-edit option) | Pro (shapes, rotation) | P1–P2 | done (toolbar; tool shortcuts T/B/E, Ctrl+1…9) |
 | | Number markers (start value, ± adjust, groups) | Pro | P1–P2 | done (toolbar; tool shortcuts T/B/E, Ctrl+1…9) |
 | | Magnify callout | Pro | P1–P2 | done (toolbar; tool shortcuts T/B/E, Ctrl+1…9) |
-| | Palette (size), custom color + alpha, separate colors per shape, pen widths | palette size: Pro | P2 | partial (20-color palette, per-tool colors and sizes; custom color picker open) |
+| | Palette (size), custom color + alpha, separate colors per shape, pen widths | palette size: Pro | P2 | done (20-color palette, per-tool colors and sizes, custom colour from the colour dialog; no alpha picker) |
 | | Undo/redo incl. moves and rotations; remove all edits | | P1 | core done (`Scene`) |
 | | Select, move, resize from centre / with ratio, clone (Ctrl-drag), copy/paste annotations, free select | centre/ratio/clone/free: Pro | P1–P2 | done (toolbar; tool shortcuts T/B/E, Ctrl+1…9) |
-| | Default annotation tool for snipping | Pro | P2 | open |
+| | Default annotation tool for snipping | Pro | P2 | done (`Snip/default_tool`) |
 | **Paste sources** | Image, color card, plain text, HTML (text-to-image), file images and paths | | P3 | done (HTML as rich text through `sp-text`; `Paste/ignore_text_format` pastes it as plain text) |
 | | GIF / APNG animation (play, pause, frame step, speed, loop) | | P3 | done (GIF, APNG, animated WebP files; 256 MB frame budget; kept across restarts) |
 | | Drag & drop files; web image auto-download | auto-download: Pro | P3 | partial (files dropped on image windows; web images open) |
@@ -59,8 +59,8 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Rotate, flip, invert, grayscale | invert/grayscale: Pro | P3 | done |
 | | Reset, thumbnail mode, close/recover/destroy, hide/show all, click-through | | P3 | done |
 | | Shadow, smoothing, stay on top, background modes incl. custom color | custom color: Pro | P3 | partial (custom color via the system color dialog; pseudo-transparent open) |
-| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | partial (annotate: Space / menu, all tools, follows zoom/rotation; show/hide annotations; thumbnail annotating open) |
-| | Crop, copy/save (unscaled), copy text/HTML/path, view in folder, print | unscaled: Pro | P3 | partial (copy, save, quick save, crop, copy file path, view in folder; print open) |
+| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | partial (annotate: Space / menu, all tools, follows zoom/rotation; show/hide annotations; thumbnails annotated at their scale) |
+| | Crop, copy/save (unscaled), copy text/HTML/path, view in folder, print | unscaled: Pro | P3 | done (copy, save, quick save, crop, copy file path, view in folder, print) |
 | | Multi-selection, bulk operations, export selected | Pro | P3 | done (Ctrl+click, Ctrl+A, keys/wheel/menu on all, drag together, close with confirmation, export) |
 | | Esc / Shift+Esc actions; configurable mouse actions | Esc actions: Pro | P3 | done (defaults) |
 | | Virtual desktops: assign, all desktops | assign: Pro | P4 | open |
@@ -83,7 +83,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | `config.ini` compatible read/write, Advanced Configs | | P1 | core done (`sp-settings`; real file round-trips byte for byte) |
 | | Naming rules (date/time, window title, environment variables) | | P1 | core done (`pattern::expand`, oracle-verified) |
 | | Custom snip dialog, size/region presets | names/separators: Pro | P2 | partial (`snip --custom` dialog: position, size, delay; presets open) |
-| | Import of an existing Snipaste profile (config, history, groups) | | P5 | partial (config.ini shared; history/groups import open) |
+| | Import of an existing Snipaste profile (config, history, groups) | | P5 | partial (config.ini shared; snip history imported from the tray menu without annotations; groups open) |
 | **Not implemented** | Updater, licensing / activation, trial, purchase dialogs, Tencent PC Manager channel, crash reporter, help window (docs are linked instead) | | — | by design |
 
 ## UI catalog coverage

@@ -388,3 +388,15 @@ fn size_label_edits_size_locks_ratio_switches_units_and_corners() {
     assert_eq!(parse_ratio("1.5"), Some(1.5));
     assert_eq!(parse_ratio("x"), None);
 }
+
+#[test]
+fn default_tool_and_custom_color() {
+    let cfg = SnipConfig { default_tool: toolbar::Tool::parse("pencil"), ..Default::default() };
+    let mut s = snipper_with(cfg);
+    drag(&mut s, p(300.0, 300.0), p(700.0, 500.0), Mods::NONE);
+    assert_eq!(s.tool(), Some(toolbar::Tool::Pencil), "picked up after selecting");
+    s.handle(Input::ColorPicked(Rgba::rgb(1, 2, 3)));
+    assert_eq!(s.style(toolbar::Tool::Pencil).color, Rgba::rgb(1, 2, 3));
+    assert_eq!(toolbar::Tool::parse("mosaic"), Some(toolbar::Tool::Effect));
+    assert_eq!(toolbar::Tool::parse("none"), None);
+}

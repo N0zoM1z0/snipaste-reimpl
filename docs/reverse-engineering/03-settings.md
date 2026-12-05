@@ -154,6 +154,7 @@ it has none (the reference ignores them):
 | `Snip/size_unit` | size label unit: `px`, `dip`, `pt` |
 | `Snip/aspect_ratio` | locked aspect ratio (`W:H` or a number), empty = unlocked |
 | `Snip/super_snip_action` | command line run by a hot corner (default `snip`) |
+| `Snip/default_tool` | tool picked up after selecting: `shape`, `line`, `pencil`, `marker`, `mosaic`, `text`, `eraser`, `number`, `magnifier` |
 | `Snip/fast_capture` | keep a DXGI duplication for faster captures |
 | `Hotkey/<action>` | the actions of `COMMAND_HOTKEYS` (`snip_and_pin`, `snip_full_screen`, `ocr`, `pick_color`, `whiteboard`, `toggle_hotkeys`, …) |
 | `Commands/N_hotkey`, `N_command`, `N_blacklist` | custom commands 1–6: a hotkey runs a command line unless a listed program is in front |

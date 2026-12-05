@@ -59,6 +59,17 @@ fn color(key: &str, label: &str, default: &str) -> Field {
 
 const MODIFIERS: &[(&str, &str)] = &[("none", "None"), ("ctrl", "Ctrl"), ("shift", "Shift"), ("alt", "Alt")];
 const OCR_PROVIDERS: &[(&str, &str)] = &[("builtin", "Built-in (PP-OCR, offline)"), ("win", "Windows OCR"), ("tesseract", "Tesseract")];
+const TOOLS: &[(&str, &str)] = &[
+    ("none", "None"),
+    ("shape", "Rectangle / ellipse"),
+    ("line", "Line / arrow"),
+    ("pencil", "Pencil"),
+    ("marker", "Marker"),
+    ("mosaic", "Mosaic / blur"),
+    ("text", "Text"),
+    ("number", "Number"),
+    ("magnifier", "Magnifier"),
+];
 const UNITS: &[(&str, &str)] = &[("px", "Pixels (px)"), ("dip", "Device-independent pixels (dip)"), ("pt", "Points (pt)")];
 
 /// The tabs and their fields.
@@ -102,6 +113,7 @@ fn pages() -> Vec<(&'static str, Vec<Field>)> {
                 num("Snip/border_width", "Border width", 2),
                 num("Snip/anchors_threshold", "Hide anchors above (px, 0 = never)", 0),
                 f("Snip/size_unit", "Size unit", Kind::Choice(UNITS), "px"),
+                f("Snip/default_tool", "Annotation tool after selecting", Kind::Choice(TOOLS), "none"),
                 text("Snip/aspect_ratio", "Locked aspect ratio (e.g. 16:9)", ""),
                 num("Snip/corner_radius", "Corner radius of screenshots", 0),
                 num("Snip/max_records", "Max number of history records", 20),

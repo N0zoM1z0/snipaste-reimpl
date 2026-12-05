@@ -121,6 +121,7 @@ impl Config {
         c.theme = self.theme();
         c.size_unit = sp_snip::SizeUnit::parse(&s.string("Snip/size_unit", "px"));
         c.aspect = sp_snip::parse_ratio(&s.string("Snip/aspect_ratio", ""));
+        c.default_tool = sp_snip::toolbar::Tool::parse(&s.string("Snip/default_tool", ""));
         c.border_width = s.float("Snip/border_width", f64::from(c.border_width)) as f32;
         c.detect_windows = s.bool("Snip/detect_windows", true);
         c.detect_elements = s.bool("Snip/detect_ui_elements", true);

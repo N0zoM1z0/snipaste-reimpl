@@ -71,4 +71,6 @@ pub enum Input {
     Tick(u64),
     /// A size typed for the selection (px); answers `Effect::EditSize`.
     SetSize(u32, u32),
+    /// The colour dialog's answer to `Effect::PickColor` / `PinEffect::PickColor`.
+    ColorPicked(sp_core::Rgba),
 }

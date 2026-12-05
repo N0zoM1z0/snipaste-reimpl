@@ -79,9 +79,89 @@ pub fn save(dir: &Path, rec: &Record, keep: usize) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
+/// Imports the reference's snip records (`*.sp1`) from `src` (a Snipaste
+/// folder, its `history` folder or `history/snip`) into our records in
+/// `dst`, oldest first, so `,` / `.` reach them. The reference stores the
+/// selection in desktop coordinates; `origin` is the desktop's top-left now.
+/// Annotations stay behind (the reference keeps them as an undo stack that
+/// is not decoded yet). Returns (imported, skipped).
+pub fn import_reference(src: &Path, dst: &Path, keep: usize, origin: (i32, i32)) -> (usize, usize) {
+    let sp1 = |d: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(d)
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("sp1"))).collect())
+            .unwrap_or_default()
+    };
+    let files = [src.join("history").join("snip"), src.join("snip"), src.to_path_buf()].iter().map(|d| sp1(d)).find(|f| !f.is_empty()).unwrap_or_default();
+    let mut recs: Vec<(i64, PathBuf)> = files
+        .into_iter()
+        .map(|p| {
+            let t = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
+            (t, p)
+        })
+        .collect();
+    recs.sort();
+    // Only the newest `keep` matter (older ones would be dropped again).
+    let skip_old = recs.len().saturating_sub(keep.max(1));
+    let (mut done, mut skipped) = (0, skip_old);
+    for (mtime, path) in recs.into_iter().skip(skip_old) {
+        let Ok(data) = std::fs::read(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(r) = sp_formats::reference::SnipRecord::parse(&data) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(screen) = sp_image::codec::decode(r.desktop_png) else {
+            skipped += 1;
+            continue;
+        };
+        let screen = screen.converted(sp_image::Order::Bgra);
+        let bounds = Rect::new(0, 0, screen.width() as i32, screen.height() as i32);
+        let sel = r.selection;
+        let selection = if bounds.intersect(sel) == Some(sel) { sel } else { Rect::new(sel.x - origin.0, sel.y - origin.1, sel.width, sel.height) };
+        let created_ms = r.scene.as_ref().map_or(mtime, |s| s.created_ms);
+        let rec = Record { created_ms, origin, selection, screen, items: Vec::new() };
+        if save(dst, &rec, keep).is_ok() {
+            done += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+    (done, skipped)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reference_records_import() {
+        let base = std::env::temp_dir().join(format!("sp-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("Snipaste").join("history").join("snip");
+        std::fs::create_dir_all(&src).unwrap();
+        let desk = Image::filled(64, 48, sp_image::Order::Bgra, sp_core::Rgba::rgb(9, 8, 7));
+        let png = sp_image::codec::encode_png(&desk, &Default::default()).unwrap();
+        let mut scene = Writer::new();
+        scene.i64(1_796_450_065_029).bool(false).i32(0);
+        scene.qrectf(sp_formats::datastream::RectF { x: 0.0, y: 0.0, width: 0.0, height: 0.0 });
+        scene.qimage_png(None).qimage_png(None);
+        scene.i32(0).i32(0).i32(0);
+        let mut w = Writer::new();
+        w.qstring(Some("SNIPASTE-SNIP")).u32(201).qimage_png(Some(&png)).f64(0.0);
+        w.qrect(Rect::new(10, 5, 30, 20)).i32(0).qbytearray(Some(&scene.buf));
+        std::fs::write(src.join("004i8.sp1"), &w.buf).unwrap();
+        std::fs::write(src.join("004i9.sp1"), b"not a record").unwrap();
+        let dst = base.join("ours");
+        assert_eq!(import_reference(&base.join("Snipaste"), &dst, 20, (0, 0)), (1, 1));
+        let files = list(&dst);
+        let rec = decode(&std::fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(rec.selection, Rect::new(10, 5, 30, 20));
+        assert_eq!(rec.created_ms, 1_796_450_065_029);
+        assert_eq!(rec.screen.pixel(63, 47), sp_core::Rgba::rgb(9, 8, 7));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn records_round_trip_and_rotate() {
@@ -114,6 +194,22 @@ mod tests {
 
 #[cfg(test)]
 mod user_records {
+    /// SP_IMPORT_DIR=<reference folder>: its newest 3 snip records import
+    /// into a temporary folder (diagnostics; the source is only read).
+    #[test]
+    fn reference_folder_imports() {
+        let Some(src) = std::env::var_os("SP_IMPORT_DIR") else { return };
+        let dst = std::env::temp_dir().join(format!("sp-import-real-{}", std::process::id()));
+        let (done, skipped) = super::import_reference(std::path::Path::new(&src), &dst, 3, (0, 0));
+        for f in super::list(&dst) {
+            let r = super::decode(&std::fs::read(&f).unwrap()).unwrap();
+            eprintln!("{}: {}x{} sel {:?} at {}", f.display(), r.screen.width(), r.screen.height(), r.selection, r.created_ms);
+        }
+        eprintln!("imported {done}, skipped {skipped}");
+        let _ = std::fs::remove_dir_all(&dst);
+        assert!(done > 0);
+    }
+
     /// SP_HISTORY_DIR=<dir>: every record there decodes (diagnostics).
     #[test]
     fn records_in_a_folder_decode() {

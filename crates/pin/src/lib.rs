@@ -86,6 +86,8 @@ pub enum PinEffect {
     ToggleSelect,
     /// Ctrl+A: select every visible image window.
     SelectAll,
+    /// The colour dialog for the annotation tool (current colour).
+    PickColor(Rgba),
 }
 
 /// Crop mode: the part to keep, in view pixels relative to the image's
@@ -364,7 +366,7 @@ impl Pin {
             return;
         }
         if on {
-            self.thumbnail = false;
+            // Thumbnails can be annotated too (at their scale).
             self.annot = Some(Annotator::new(self.palette.clone(), self.theme));
         } else {
             if let Some(a) = self.annot.as_mut() {
@@ -374,6 +376,13 @@ impl Pin {
             self.annot = None;
             self.hover = None;
         }
+    }
+
+    /// The scale the image is shown at (the zoom, or the thumbnail's).
+    pub fn shown_zoom(&self) -> f32 {
+        let (w, _) = self.view_size();
+        let iw = if self.rotation % 2 == 1 { self.image.height() } else { self.image.width() };
+        (w as f32 / iw.max(1) as f32).max(0.01)
     }
 
     /// Frame-local view point (relative to `pos`) → image pixel coordinates.
@@ -696,7 +705,7 @@ impl Pin {
         let on_bars = |sp: Point| bars.as_ref().is_some_and(|(tb, pb)| tb.rect.contains(sp) || pb.as_ref().is_some_and(|pb| pb.rect.contains(sp)));
         let canvas = Rect::new(0, 0, self.image.width() as i32, self.image.height() as i32);
         let over_image = |pin: &Pin, sp: Point| pin.image_rect().contains(sp);
-        let zoom_scale = self.scale / self.zoom.max(0.01);
+        let zoom_scale = self.scale / self.shown_zoom();
         let a = self.annot.as_mut()?;
         a.scale = zoom_scale;
         let mut fx = Vec::new();
@@ -719,6 +728,9 @@ impl Pin {
                         return Some(fx);
                     }
                     if let Some(prop) = pb.as_ref().and_then(|pb| pb.hit(sp.x, sp.y)) {
+                        if prop == Prop::Custom {
+                            return Some(a.tool().map(|t| vec![PickColor(a.style(t).color)]).unwrap_or_default());
+                        }
                         a.prop(prop);
                         return Some(vec![Redraw]);
                     }
@@ -734,7 +746,7 @@ impl Pin {
                 if let Some(req) = a.press(&mut self.scene, ip, canvas) {
                     let v = self.image_to_view(req.at);
                     let at = Point::new((v.x + (self.pos.x - win.x) as f32).round() as i32, (v.y + (self.pos.y - win.y) as f32).round() as i32);
-                    fx.push(EditText { at, size: req.font.size * self.zoom, color: req.color });
+                    fx.push(EditText { at, size: req.font.size * self.shown_zoom(), color: req.color });
                 }
                 fx.push(Redraw);
             }
@@ -803,6 +815,10 @@ impl Pin {
             }
             Input::TextCancelled => {
                 a.cancel_text();
+                fx.push(Redraw);
+            }
+            Input::ColorPicked(c) => {
+                a.set_color(c);
                 fx.push(Redraw);
             }
             _ => return None,
@@ -1208,6 +1224,20 @@ mod tests {
         assert_eq!(magnetic_offset(Rect::new(390, 305, 100, 50), work, &[other], 20), (10, -5));
         // A window far below does not attract horizontally.
         assert_eq!(magnetic_offset(Rect::new(390, 800, 100, 50), work, &[other], 20), (0, 0));
+    }
+
+    #[test]
+    fn thumbnails_can_be_annotated() {
+        let mut p = Pin::new(Image::filled(400, 200, Order::Bgra, Rgba::WHITE), Source::Snip, Point::new(0, 0));
+        p.thumbnail = true;
+        assert_eq!(p.view_size(), (120, 60));
+        p.set_annotating(true);
+        assert!(p.thumbnail && p.annotating());
+        assert!((p.shown_zoom() - 0.3).abs() < 1e-3);
+        // A view point maps to image pixels at the thumbnail's scale.
+        let m = p.margin() as f32;
+        let q = p.view_to_image(Pt::new(m + 60.0, m + 30.0));
+        assert!((q.x - 200.0).abs() < 1.0 && (q.y - 100.0).abs() < 1.0, "{q:?}");
     }
 
     #[test]

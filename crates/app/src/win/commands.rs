@@ -137,8 +137,64 @@ pub fn barcode_image(img: Image, clear_on_failure: bool) {
     });
 }
 
-pub fn print_image(_img: Image) {
-    notify("Print", "Printing is not available yet.");
+/// Prints an image: the system print dialog, then one page with the image
+/// at its size (96 dpi), scaled down to fit, centred, on white.
+pub fn print_image(img: Image) {
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteDC, GetDeviceCaps, HALFTONE, HORZRES, LOGPIXELSX, LOGPIXELSY, SRCCOPY, SetStretchBltMode, StretchDIBits,
+        VERTRES,
+    };
+    use windows::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+    use windows::Win32::UI::Controls::Dialogs::{PD_NOPAGENUMS, PD_NOSELECTION, PD_RETURNDC, PRINTDLGW, PrintDlgW};
+    if with_app(|a| a.test_mode).unwrap_or(true) || img.width() == 0 || img.height() == 0 {
+        return;
+    }
+    let mut page = Image::filled(img.width(), img.height(), Order::Bgra, Rgba::WHITE);
+    sp_image::composite::blend(&mut page, &img.converted(Order::Bgra), 0, 0, 255);
+    unsafe {
+        let mut pd = PRINTDLGW { lStructSize: std::mem::size_of::<PRINTDLGW>() as u32, Flags: PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS, nCopies: 1, ..Default::default() };
+        if !PrintDlgW(&mut pd).as_bool() || pd.hDC.is_invalid() {
+            return;
+        }
+        let hdc = pd.hDC;
+        let (pw, ph) = (GetDeviceCaps(hdc, HORZRES), GetDeviceCaps(hdc, VERTRES));
+        let (dx, dy) = (GetDeviceCaps(hdc, LOGPIXELSX).max(1), GetDeviceCaps(hdc, LOGPIXELSY).max(1));
+        // The image at 96 dpi, shrunk to the printable area when larger.
+        let (mut w, mut h) = (page.width() as f64 * f64::from(dx) / 96.0, page.height() as f64 * f64::from(dy) / 96.0);
+        let k = (f64::from(pw) / w).min(f64::from(ph) / h).min(1.0);
+        w *= k;
+        h *= k;
+        let x = ((f64::from(pw) - w) / 2.0).max(0.0) as i32;
+        let name = windows::core::w!("snipaste-reimpl image");
+        let di = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: name, ..Default::default() };
+        if StartDocW(hdc, &di) > 0 {
+            if StartPage(hdc) > 0 {
+                let bmi = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: page.width() as i32,
+                        biHeight: -(page.height() as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                SetStretchBltMode(hdc, HALFTONE);
+                StretchDIBits(hdc, x, 0, w as i32, h as i32, 0, 0, page.width() as i32, page.height() as i32, Some(page.data().as_ptr() as *const _), &bmi, DIB_RGB_COLORS, SRCCOPY);
+                EndPage(hdc);
+            }
+            EndDoc(hdc);
+        }
+        let _ = DeleteDC(hdc);
+        for g in [pd.hDevMode, pd.hDevNames] {
+            if !g.is_invalid() {
+                let _ = windows::Win32::Foundation::GlobalFree(g);
+            }
+        }
+    }
+    crate::log!("print: {}x{}", page.width(), page.height());
 }
 
 fn send_ctrl_v() {

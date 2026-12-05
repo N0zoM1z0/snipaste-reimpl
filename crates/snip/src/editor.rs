@@ -334,7 +334,15 @@ impl Annotator {
             }
             Prop::Variant => st.variant = !st.variant,
             Prop::Fill => st.fill = !st.fill,
+            Prop::Custom => {}
         }
+    }
+
+    /// A colour from the colour dialog for the current tool.
+    pub fn set_color(&mut self, c: Rgba) {
+        let Some(t) = self.tool else { return };
+        let st = self.style_mut(t);
+        st.color = if t == Tool::Marker { Rgba::rgba(c.r, c.g, c.b, st.color.a) } else { c };
     }
 
     /// Controls of the property bar for a tool: (sizes, colors, toggles).

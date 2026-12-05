@@ -20,6 +20,23 @@ pub enum Tool {
 }
 
 impl Tool {
+    /// Setting names: `shape`, `line`, `pencil`, `marker`, `mosaic`, `text`,
+    /// `eraser`, `number`, `magnifier`.
+    pub fn parse(s: &str) -> Option<Tool> {
+        Some(match s.trim().to_ascii_lowercase().as_str() {
+            "shape" | "rect" | "rectangle" | "ellipse" => Tool::Shape,
+            "line" | "arrow" => Tool::Line,
+            "pencil" => Tool::Pencil,
+            "marker" => Tool::Marker,
+            "mosaic" | "blur" | "effect" => Tool::Effect,
+            "text" => Tool::Text,
+            "eraser" => Tool::Eraser,
+            "number" => Tool::Number,
+            "magnifier" | "magnify" => Tool::Magnify,
+            _ => return None,
+        })
+    }
+
     pub const ALL: [Tool; 9] =
         [Tool::Shape, Tool::Line, Tool::Pencil, Tool::Marker, Tool::Effect, Tool::Text, Tool::Eraser, Tool::Number, Tool::Magnify];
 }
@@ -50,6 +67,8 @@ pub enum Prop {
     /// Tool-specific switch (rect/ellipse, line/arrow, mosaic/blur, fill, smoothing, outline).
     Variant,
     Fill,
+    /// The current colour; a click opens the colour dialog.
+    Custom,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -124,7 +143,8 @@ pub fn layout_props(toolbar: &Bar<Action>, screen: Rect, scale: f32, sizes: usiz
     let gap = (4.0 * scale).round() as i32;
     let rows = 2;
     let per_row = colors.div_ceil(rows) as i32;
-    let width = 2 * pad + sizes as i32 * b + gap + toggles as i32 * b + gap + per_row * (sw + 2);
+    let custom = if colors > 0 { b + gap } else { 0 };
+    let width = 2 * pad + sizes as i32 * b + gap + toggles as i32 * b + gap + custom + per_row * (sw + 2);
     let height = 2 * pad + b.max(rows as i32 * (sw + 2));
     let below = toolbar.rect.bottom() + gap + height <= screen.bottom();
     let y = if below { toolbar.rect.bottom() + gap } else { toolbar.rect.y - gap - height };
@@ -142,6 +162,10 @@ pub fn layout_props(toolbar: &Bar<Action>, screen: Rect, scale: f32, sizes: usiz
         cx += b;
     }
     cx += gap;
+    if colors > 0 {
+        items.push((Prop::Custom, Rect::new(cx, cy, b, b)));
+        cx += b + gap;
+    }
     for i in 0..colors {
         let (col, row) = ((i as i32) % per_row, (i as i32) / per_row);
         items.push((Prop::Color(i), Rect::new(cx + col * (sw + 2), y + pad + row * (sw + 2), sw, sw)));
@@ -356,6 +380,23 @@ pub fn draw_props(target: &mut Image, bar: &Bar<Prop>, sizes: &[f32], size_index
                 Prop::Fill => {
                     if let Some(p) = rect_path(r.inflate(-r.width / 4)) {
                         pm.fill_path(&p, &paint(color), sk::FillRule::Winding, sk::Transform::identity(), None);
+                    }
+                }
+                Prop::Custom => {
+                    // The current colour, with a small rainbow corner.
+                    let sq = r.inflate(-(r.width / 8));
+                    if let Some(p) = rect_path(sq) {
+                        pm.fill_path(&p, &paint(Rgba::rgb(color.r, color.g, color.b)), sk::FillRule::Winding, sk::Transform::identity(), None);
+                        pm.stroke_path(&p, &paint(Rgba::rgb(150, 150, 150)), &stroke(1.0), sk::Transform::identity(), None);
+                    }
+                    let q = (sq.width / 3).max(3);
+                    let corner = [Rgba::rgb(237, 28, 36), Rgba::rgb(255, 201, 14), Rgba::rgb(34, 177, 76), Rgba::rgb(0, 162, 232)];
+                    for (k, c) in corner.iter().enumerate() {
+                        let x = sq.right() - q + (k as i32 % 2) * q / 2;
+                        let y = sq.bottom() - q + (k as i32 / 2) * q / 2;
+                        if let Some(p) = rect_path(Rect::new(x, y, (q / 2).max(1), (q / 2).max(1))) {
+                            pm.fill_path(&p, &paint(*c), sk::FillRule::Winding, sk::Transform::identity(), None);
+                        }
                     }
                 }
                 Prop::Color(i) => {
