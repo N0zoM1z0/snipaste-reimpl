@@ -53,6 +53,8 @@ pub struct SnipConfig {
     pub middle_click_action: OutputKind,
     pub corner_radius: f32,
     pub palette: Vec<Rgba>,
+    /// Key-binding tips panel and magnifier hints.
+    pub show_tips: bool,
 }
 
 impl Default for SnipConfig {
@@ -76,6 +78,7 @@ impl Default for SnipConfig {
             middle_click_action: OutputKind::Pin,
             corner_radius: 0.0,
             palette: DEFAULT_PALETTE.to_vec(),
+            show_tips: true,
         }
     }
 }
@@ -386,13 +389,91 @@ impl Snipper {
         let cell = (7.0 * scale).round() as i32;
         let n = self.cfg.magnifier_pixels as i32;
         let w = n * cell;
-        let h = w + (40.0 * scale).round() as i32;
+        let lines = if self.cfg.show_tips { 3.0 } else { 2.0 };
+        let h = w + (20.0 * lines * scale).round() as i32;
         let screen = self.monitor_at(ipt(self.pointer)).rect;
         let off = (20.0 * scale) as i32;
         let p = ipt(self.pointer);
         let x = if p.x + off + w <= screen.right() { p.x + off } else { p.x - off - w };
         let y = if p.y + off + h <= screen.bottom() { p.y + off } else { p.y - off - h };
         Some(Rect::new(x, y, w, h))
+    }
+
+    /// Key-binding tips for the current state.
+    fn tips(&self) -> Vec<(&'static str, &'static str)> {
+        match (&self.phase, self.tool) {
+            (Phase::Detect | Phase::Pending { .. }, _) => vec![
+                ("Drag", "Select an area"),
+                ("Click", "Snip the highlighted window"),
+                ("Tab / Wheel", "Windows ↔ UI elements"),
+                ("Ctrl+A", "Whole screen"),
+                ("W A S D", "Move the cursor 1 px"),
+                (", .", "Earlier snips"),
+                ("Alt", "Auxiliary lines"),
+                ("Esc", "Quit"),
+            ],
+            (Phase::Selecting { .. }, _) => vec![("Shift", "Square"), ("Alt", "Auxiliary lines"), ("Right-click", "Cancel")],
+            (Phase::Strip, _) => vec![("Click", "Add a point"), ("Right-click / Enter", "Finish the line"), ("Esc", "Finish the line")],
+            (Phase::EditingText { .. }, _) => vec![("Esc / click outside", "Finish the text")],
+            (_, Some(t)) => {
+                let variant = match t {
+                    Tool::Shape => "Rectangle ↔ ellipse",
+                    Tool::Line => "Line ↔ arrow",
+                    Tool::Effect => "Mosaic ↔ blur",
+                    Tool::Pencil => "Smoothing on/off",
+                    _ => "Variant",
+                };
+                vec![
+                    ("Wheel / 1 2", "Pen width"),
+                    ("Tab", variant),
+                    ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
+                    ("Delete", "Remove the dragged shape"),
+                    ("Right-click / Esc", "Done with the tool"),
+                    ("Enter", "Copy"),
+                ]
+            }
+            _ => vec![
+                ("Enter / Double-click", "Copy"),
+                ("Ctrl+S / Ctrl+Shift+S", "Save / quick save"),
+                ("Ctrl+T / Middle-click", "Pin to screen"),
+                ("Arrows", "Move 1 px"),
+                ("Ctrl / Shift+Arrows", "Grow / shrink 1 px"),
+                ("Ctrl+1…9", "Annotation tools"),
+                ("Space", "Show / hide the toolbar"),
+                ("Right-click", "Select again"),
+            ],
+        }
+    }
+
+    fn tips_layout(&self) -> Option<(Rect, f32, i32, i32)> {
+        if !self.cfg.show_tips {
+            return None;
+        }
+        let tips = self.tips();
+        let scale = self.scale();
+        let screen = self.monitor_at(ipt(self.pointer)).rect;
+        let line_h = (19.0 * scale).round() as i32;
+        let key_w = (150.0 * scale).round() as i32;
+        let act_w = (175.0 * scale).round() as i32;
+        let pad = (8.0 * scale).round() as i32;
+        let (w, h) = (key_w + act_w + 2 * pad, tips.len() as i32 * line_h + 2 * pad);
+        let margin = (14.0 * scale).round() as i32;
+        let (x0, x1) = (screen.x + margin, screen.right() - margin - w);
+        let (y0, y1) = (screen.y + margin, screen.bottom() - margin - h);
+        // Corners in order of preference; skip any near the cursor or over
+        // the selection, the toolbars or the magnifier.
+        let mut avoid: Vec<Rect> = self.selection.into_iter().collect();
+        if let Some(tb) = self.toolbar() {
+            avoid.push(tb.rect);
+            if let Some(pb) = self.propbar(&tb) {
+                avoid.push(pb.rect);
+            }
+        }
+        avoid.extend(self.magnifier_rect());
+        let near = (40.0 * scale) as i32;
+        let free = |r: &Rect| !r.inflate(near).contains(ipt(self.pointer)) && avoid.iter().all(|a| a.intersect(*r).is_none());
+        let r = [Rect::new(x0, y1, w, h), Rect::new(x1, y1, w, h), Rect::new(x0, y0, w, h), Rect::new(x1, y0, w, h)].into_iter().find(free)?;
+        Some((r, 12.0 * scale, line_h, key_w))
     }
 
     fn label_rect(&self) -> Option<Rect> {
@@ -445,6 +526,7 @@ impl Snipper {
         }
         v.extend(self.magnifier_rect().map(|r| r.inflate(2)));
         v.extend(self.aux_lines().into_iter().map(|(r, _)| r.inflate(1)));
+        v.extend(self.tips_layout().map(|(r, ..)| r.inflate(1)));
         if let Some(it) = &self.drawing {
             v.push(to_rect(it.bounds()).inflate(2));
         }
@@ -1257,6 +1339,24 @@ impl Snipper {
                 });
             }
         }
+        if let Some((tr, size, line_h, key_w)) = self.tips_layout() {
+            let tips = self.tips();
+            layer(tr, &mut |img, _| {
+                let r = img.bounds();
+                toolbar::with_canvas(img, |pm| {
+                    if let Some(path) = toolbar::rect_path(r) {
+                        pm.fill_path(&path, &toolbar::paint(Rgba::rgba(0, 0, 0, 165)), sk::FillRule::Winding, sk::Transform::identity(), None);
+                    }
+                });
+                let pad = (r.height - tips.len() as i32 * line_h) / 2;
+                let key_color = Rgba::rgb(theme.r / 2 + 128, theme.g / 2 + 128, theme.b / 2 + 128);
+                for (i, (k, a)) in tips.iter().enumerate() {
+                    let y = pad + i as i32 * line_h;
+                    blend_text(img, pad, y, line_h, k, size, key_color, shaper);
+                    blend_text(img, pad + key_w, y, line_h, a, size, Rgba::rgb(235, 235, 235), shaper);
+                }
+            });
+        }
         if let Some(mr) = self.magnifier_rect() {
             layer(mr, &mut |img, _| {
                 let r = img.bounds();
@@ -1319,11 +1419,16 @@ impl Snipper {
         let c = self.pixel(p);
         let fmt = ColorFormat::ALL[self.format_index];
         let info_y = r.y + n * cell;
-        let line_h = (r.height - n * cell) / 2;
+        let lines = if self.cfg.show_tips { 3 } else { 2 };
+        let line_h = (r.height - n * cell) / lines;
         let size = (line_h as f32 * 0.6).max(8.0);
         let lw = r.width;
         draw_label(work, Rect::new(r.x, info_y, lw, line_h), &format!("({}, {})", p.x, p.y), size, Rgba::WHITE, Rgba::rgb(20, 20, 20), shaper);
         draw_label(work, Rect::new(r.x, info_y + line_h, lw, line_h), &format!("{}: {}", fmt.label(), c.format(fmt)), size, Rgba::WHITE, Rgba::rgb(20, 20, 20), shaper);
+        if self.cfg.show_tips {
+            let hint = Rgba::rgb(150, 150, 150);
+            draw_label(work, Rect::new(r.x, info_y + 2 * line_h, lw, line_h), "C copy · Shift format", size * 0.9, hint, Rgba::rgb(20, 20, 20), shaper);
+        }
     }
 }
 
@@ -1379,6 +1484,32 @@ fn to_rect(b: Box2) -> Rect {
     let x0 = b.x.floor() as i32;
     let y0 = b.y.floor() as i32;
     Rect::new(x0, y0, (b.x + b.w).ceil() as i32 - x0 + 1, (b.y + b.h).ceil() as i32 - y0 + 1)
+}
+
+/// Text at (x, y) vertically centred in a line of `line_h`, without background.
+#[allow(clippy::too_many_arguments)]
+pub fn blend_text(work: &mut Image, x: i32, y: i32, line_h: i32, text: &str, size: f32, fg: Rgba, shaper: &dyn TextShaper) {
+    let mask = shaper.rasterize(text, &FontSpec { size, ..Default::default() });
+    let y = y + (line_h - mask.height as i32) / 2;
+    let fgp = sp_image::buffer::premultiply(fg, Order::Bgra);
+    let wb = work.bounds();
+    for my in 0..mask.height as i32 {
+        for mx in 0..mask.width as i32 {
+            let (tx, ty) = (x + mx, y + my);
+            if !wb.contains(Point::new(tx, ty)) {
+                continue;
+            }
+            let cov = u32::from(mask.data[(my as u32 * mask.width + mx as u32) as usize]);
+            if cov == 0 {
+                continue;
+            }
+            let i = (ty as usize * work.width() as usize + tx as usize) * 4;
+            let px = &mut work.data_mut()[i..i + 4];
+            for c in 0..4 {
+                px[c] = ((u32::from(fgp[c]) * cov + u32::from(px[c]) * (255 - cov) + 127) / 255) as u8;
+            }
+        }
+    }
 }
 
 /// A one-line text label on a background box.

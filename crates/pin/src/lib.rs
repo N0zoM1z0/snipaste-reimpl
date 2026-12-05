@@ -76,6 +76,8 @@ pub struct Pin {
     pub scale: f32,
     pub theme: Rgba,
     pub active: bool,
+    /// Border highlighted (new windows flash a few times).
+    pub flash: bool,
     prev_zoom: Option<f32>,
 }
 
@@ -104,13 +106,15 @@ impl Pin {
             scale: 1.0,
             theme: Rgba::rgb(30, 144, 255),
             active: false,
+            flash: false,
             prev_zoom: None,
         }
     }
 
-    /// Shadow margin in window pixels.
+    /// Margin around the image in window pixels: the shadow, or at least
+    /// room for the border, which is drawn outside the image.
     pub fn margin(&self) -> i32 {
-        if self.shadow { (10.0 * self.scale).round() as i32 } else { 0 }
+        if self.shadow { (12.0 * self.scale).round() as i32 } else { (2.0 * self.scale).ceil() as i32 }
     }
 
     /// The content at 100 %: image + annotations, transformed and filtered.
@@ -172,11 +176,11 @@ impl Pin {
         };
         let shown = resize(&content, w, h, filter);
         let m = self.margin();
-        let mut out = if m > 0 {
-            let c = if self.active { Rgba::rgba(self.theme.r, self.theme.g, self.theme.b, 150) } else { Rgba::rgba(0, 0, 0, 110) };
+        let mut out = if self.shadow {
+            let c = if self.active { Rgba::rgba(self.theme.r, self.theme.g, self.theme.b, 130) } else { Rgba::rgba(0, 0, 0, 90) };
             sp_image::effects::box_shadow(w, h, m as u32, c, Order::Bgra)
         } else {
-            Image::new(w, h, Order::Bgra)
+            Image::new(w + 2 * m as u32, h + 2 * m as u32, Order::Bgra)
         };
         let mut body = match self.background {
             Background::Transparent => Image::new(w, h, Order::Bgra),
@@ -190,9 +194,18 @@ impl Pin {
             row[m as usize * 4..(m as usize + w as usize) * 4].fill(0);
         }
         out.paste(&body, m, m);
-        // A faint frame so white images on white backgrounds stay visible.
-        let edge = if self.active { self.theme } else { Rgba::rgba(128, 128, 128, 150) };
-        frame_rect(&mut out, Rect::new(m, m, w as i32, h as i32), edge);
+        // The border sits just outside the image (it never hides pixels):
+        // theme color when active or flashing, a soft gray otherwise.
+        let (edge, width) = if self.flash {
+            (self.theme, (2.0 * self.scale).round().max(2.0) as i32)
+        } else if self.active {
+            (self.theme, 1)
+        } else {
+            (Rgba::rgba(150, 150, 150, 170), 1)
+        };
+        for k in 1..=width {
+            frame_rect(&mut out, Rect::new(m - k, m - k, w as i32 + 2 * k, h as i32 + 2 * k), edge);
+        }
         out
     }
 
@@ -395,7 +408,7 @@ mod tests {
         p.handle(Input::Wheel(Pt::new(40.0, 10.0), 1.0, Mods::NONE));
         assert_eq!(p.zoom, 1.25);
         assert_eq!(p.view_size(), (50, 25));
-        assert_eq!(p.pos, Point::new(90, 97));
+        assert_eq!(p.pos, Point::new(90, 98)); // window point (40, 10) = image point (38, 8): 2 px border margin
         p.handle(Input::Down(Pt::new(5.0, 5.0), Button::Middle, Mods::NONE));
         assert_eq!(p.zoom, 1.0);
         // A second reset restores the previous zoom.
@@ -432,6 +445,19 @@ mod tests {
         assert_eq!((f.width(), f.height()), (40 + 2 * m, 20 + 2 * m));
         assert_eq!(f.pixel(m + 10, m + 10), p.image.pixel(10, 10));
         assert!(f.pixel_raw(2, 2)[3] < 40, "shadow fades out");
-        assert!(f.pixel_raw(m - 1, m + 10)[3] > 0, "shadow next to the image");
+        // The border is just outside the image; image pixels stay intact.
+        assert_eq!(f.pixel(m, m), p.image.pixel(0, 0));
+        assert!(f.pixel_raw(m - 1, m + 10)[3] > f.pixel_raw(m - 3, m + 10)[3], "border above the shadow");
+        let mut plain = pin();
+        plain.shadow = false;
+        let pf = plain.frame(&BoxShaper);
+        let pm = plain.margin() as u32;
+        let b = pf.pixel(pm - 1, pm + 10);
+        assert!(b.a == 170 && b.r.abs_diff(150) <= 1, "{b:?}");
+        assert_eq!(pf.pixel(pm, pm), plain.image.pixel(0, 0));
+        let mut flash = pin();
+        flash.flash = true;
+        let ff = flash.frame(&BoxShaper);
+        assert_eq!(ff.pixel(m - 1, m + 10).r, flash.theme.r);
     }
 }

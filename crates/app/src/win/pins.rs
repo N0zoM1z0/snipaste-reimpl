@@ -30,6 +30,8 @@ struct PinWin {
 #[derive(Default)]
 struct Pins {
     shown: Vec<PinWin>,
+    /// Remaining border-flash toggles per window.
+    flashing: Vec<(HWND, u32)>,
     /// Closed pins that pasting brings back (newest last).
     closed: Vec<Pin>,
     hidden: bool,
@@ -129,7 +131,39 @@ fn create_window(pin: Pin) -> HWND {
         let _ = SetForegroundWindow(hwnd);
     }
     with_pins(|p| p.shown.push(PinWin { hwnd, pin }));
+    if with_app(|a| a.cfg.settings.bool("Paste/flash_on_pasted", true)).unwrap_or(true) {
+        with_pins(|p| p.flashing.push((hwnd, 6)));
+        unsafe {
+            SetTimer(hwnd, FLASH_TIMER, 140, None);
+        }
+    }
     hwnd
+}
+
+const FLASH_TIMER: usize = 1;
+
+/// One flash step: toggles the highlighted border until the count runs out.
+fn flash_tick(hwnd: HWND) {
+    let left = with_pins(|p| {
+        let i = p.flashing.iter().position(|(h, _)| *h == hwnd)?;
+        p.flashing[i].1 -= 1;
+        let left = p.flashing[i].1;
+        if left == 0 {
+            p.flashing.remove(i);
+        }
+        if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+            w.pin.flash = left % 2 == 1;
+        }
+        Some(left)
+    })
+    .flatten()
+    .unwrap_or(0);
+    if left == 0 {
+        unsafe {
+            let _ = KillTimer(hwnd, FLASH_TIMER);
+        }
+    }
+    redraw(hwnd);
 }
 
 /// Pins an image. `at` is the top-left of the image (not the window) in
@@ -364,6 +398,7 @@ fn snapshot(p: &Pin) -> Pin {
     c.scale = p.scale;
     c.theme = p.theme;
     c.active = p.active;
+    c.flash = p.flash;
     c
 }
 
@@ -442,10 +477,13 @@ fn close(hwnd: HWND, destroy: bool) {
         Some(p.shown.remove(i).pin)
     })
     .flatten();
+    with_pins(|p| p.flashing.retain(|(h, _)| *h != hwnd));
     unsafe {
+        let _ = KillTimer(hwnd, FLASH_TIMER);
         let _ = DestroyWindow(hwnd);
     }
-    if let (Some(pin), false) = (pin, destroy) {
+    if let (Some(mut pin), false) = (pin, destroy) {
+        pin.flash = false;
         with_pins(|p| {
             p.closed.push(pin);
             while p.closed.len() > max {
@@ -611,6 +649,10 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         WM_EXITSIZEMOVE => {
             save_session();
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == FLASH_TIMER => {
+            flash_tick(hwnd);
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
