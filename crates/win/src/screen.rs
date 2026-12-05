@@ -209,9 +209,10 @@ fn class_name(hwnd: HWND) -> String {
 }
 
 /// Top-level windows in z-order (topmost first) plus their visible child
-/// windows as elements, in desktop coordinates. Windows of `exclude_pid`
-/// (our own process) are skipped unless `keep_own` accepts them (pins).
-pub fn snapshot_regions(origin: Point, exclude_pid: u32, keep_own: &dyn Fn(HWND) -> bool) -> Regions {
+/// windows as elements, in desktop coordinates, and each top-level
+/// window's handle (by `Region::window`). Windows of `exclude_pid` (our
+/// own process) are skipped unless `keep_own` accepts them (pins).
+pub fn snapshot_regions(origin: Point, exclude_pid: u32, keep_own: &dyn Fn(HWND) -> bool) -> (Regions, Vec<isize>) {
     struct Ctx<'a> {
         tops: Vec<(HWND, Rect)>,
         exclude_pid: u32,
@@ -282,5 +283,6 @@ pub fn snapshot_regions(origin: Point, exclude_pid: u32, keep_own: &dyn Fn(HWND)
             }
         }
     }
-    Regions { regions }
+    let handles = ctx.tops.iter().map(|(h, _)| h.0 as isize).collect();
+    (Regions { regions }, handles)
 }

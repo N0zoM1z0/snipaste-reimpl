@@ -52,6 +52,8 @@ pub struct SnipSession {
     /// Title of the window active before snipping (file-name patterns).
     pub title: String,
     pub started: Instant,
+    /// Handles of the snapshot's top-level windows (by `Region::window`).
+    pub windows: Vec<isize>,
 }
 
 pub struct App {
@@ -71,6 +73,8 @@ pub struct App {
     pub dupl: Option<sp_win::dxgi::Duplication>,
     /// The snipping crosshair, made on first use (size, cursor).
     pub crosshair: Option<(u32, HCURSOR)>,
+    /// UI Automation worker for element detection, started on first use.
+    pub uia: Option<sp_win::uia::ElementFinder>,
 }
 
 thread_local! {
@@ -341,9 +345,14 @@ pub fn start_snip(args: SnipArgs) {
     let cursor = sp_win::screen::capture_cursor().map(|(img, p)| (img, Point::new(p.x - origin.x, p.y - origin.y)));
     let monitors = sp_win::screen::monitors(origin);
     let pid = std::process::id();
-    let regions = sp_win::screen::snapshot_regions(origin, pid, &|h| crate::win::pins::is_pin(h));
+    let (regions, windows) = sp_win::screen::snapshot_regions(origin, pid, &|h| crate::win::pins::is_pin(h));
     let src = SnipSource { screen, monitors, regions, cursor };
     open_session(src, vs, args, title, started);
+    with_app(|a| {
+        if let Some(s) = a.snip.as_mut() {
+            s.windows = windows;
+        }
+    });
 }
 
 /// Opens the snipping window over `vs` (screen coordinates) for `src`.
@@ -385,6 +394,7 @@ pub fn open_session(src: SnipSource, vs: Rect, args: SnipArgs, title: String, st
         output: args.output.clone(),
         title,
         started,
+        windows: Vec::new(),
     };
     with_app(|a| a.snip = Some(session));
     // Outputs for a fixed area run without showing the window (unless --hold).
@@ -614,8 +624,31 @@ pub fn dispatch(hwnd: HWND, fx: Vec<Effect>) {
             Effect::EditText(req) => begin_edit(hwnd, req),
             Effect::History(d) => replay(hwnd, d),
             Effect::Refresh => refresh(hwnd),
+            Effect::FindElements(p) => find_elements(hwnd, p),
         }
     }
+}
+
+/// Asks the UI Automation worker about the elements at a desktop point; the
+/// answer comes back as `Input::Elements` (an empty chain for our own windows).
+fn find_elements(hwnd: HWND, p: Point) {
+    let snip = hwnd.0 as isize;
+    let none = move || crate::win::commands::run_on_ui(move || feed(HWND(snip as *mut _), Input::Elements(p, Vec::new())));
+    let target = with_app(|a| {
+        let s = a.snip.as_ref()?;
+        let w = s.snipper.source().regions.window_at(p)?.window as usize;
+        Some((s.windows.get(w).copied(), s.origin))
+    })
+    .flatten();
+    let Some((Some(target), origin)) = target else { return none() };
+    if crate::win::pins::is_pin(HWND(target as *mut _)) {
+        return none();
+    }
+    let reply: sp_win::uia::Reply = Box::new(move |chain| {
+        let chain: Vec<Rect> = chain.into_iter().map(|r| Rect::new(r.x - origin.x, r.y - origin.y, r.width, r.height)).collect();
+        crate::win::commands::run_on_ui(move || feed(HWND(snip as *mut _), Input::Elements(p, chain)));
+    });
+    with_app(|a| a.uia.get_or_insert_with(sp_win::uia::ElementFinder::new).find(target, origin.x + p.x, origin.y + p.y, reply));
 }
 
 fn refresh(hwnd: HWND) {

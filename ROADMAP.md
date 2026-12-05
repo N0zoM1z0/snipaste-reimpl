@@ -38,10 +38,10 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 
 - [x] Capture of the virtual desktop (BitBlt; opt-in DXGI duplication), monitors with DPI, cursor capture.
 - [x] Snipping window: mask, border, anchors, size label, magnifier with color formats, cross lines, toolbar and property bar, keyboard adjustments.
-- [x] Window detection from a z-order snapshot; child windows as elements (Tab / wheel).
+- [x] Window detection from a z-order snapshot; UI elements (Tab / wheel) from UI Automation, looked up asynchronously at the pointer by a worker thread (one cached round trip per tree level, latest request wins, timeouts for hung programs), child windows from the snapshot meanwhile (`--selftest-elements`).
 - [x] Every annotation tool in the toolbar; text through a native edit box (IME-safe); outputs: copy (PNG + DIBV5), Save As, Quick Save, copy as file, pin, OCR, QR/barcode, `-o` chains, auto save.
 - [x] Snip history records and replay (`,` / `.`), history areas (R), refresh (F5), `--area/--size/--full/--last/--active-window/--active-screen/--delay/--hold`.
-- [ ] UI Automation element detection, HDR correction, custom snip dialog and presets, selection thumbnail, printing, sounds.
+- [ ] HDR correction, custom snip dialog and presets, selection thumbnail, printing, sounds.
 
 **Gate:** p50 < 25 ms not met with BitBlt (49 ms p50 to the first frame, reference 76 ms); met in fast-capture mode (≈ 23 ms). `--selftest-snip` ✔, offscreen frame rendering ✔.
 

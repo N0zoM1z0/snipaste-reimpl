@@ -98,6 +98,7 @@ loaded on first use (~0.1 s) and released after three idle minutes.
 snipaste-reimpl --selftest-snip <dir>    snipping window on a hidden desktop, Quick Save checked
 snipaste-reimpl --selftest-pin           image windows on a hidden desktop (SP_SELFTEST_DIR=<dir> saves an annotated frame)
 snipaste-reimpl --selftest-groups        image groups on a hidden desktop (SP_SELFTEST_DIR=<dir> saves the Group Manager)
+snipaste-reimpl --selftest-elements      UI Automation element lookup on standard controls (hidden desktop)
 snipaste-reimpl --selftest-ocr [models]  Windows OCR and the built-in engine on rendered text
 snipaste-reimpl --selftest-prefs <png>   picture of the Preferences window
 snipaste-reimpl --bench-capture [N]      timings of a snip start (captures into memory only)

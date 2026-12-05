@@ -17,6 +17,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("--selftest-snip") => return crate::win::bench::selftest_snip(&args[1..]),
         Some("--selftest-pin") => return crate::win::bench::selftest_pin(&args[1..]),
         Some("--selftest-groups") => return crate::win::bench::selftest_groups(&args[1..]),
+        Some("--selftest-elements") => return crate::win::bench::selftest_elements(&args[1..]),
         Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(&args[1..]),
         Some("--selftest-prefs") => return crate::win::bench::selftest_prefs(&args[1..]),
         _ => {}
@@ -68,6 +69,7 @@ pub fn main(args: Vec<String>) -> i32 {
         tray_added: false,
         dupl: None,
         crosshair: None,
+        uia: None,
     };
     if a.cfg.settings.contains("start_on_boot") {
         crate::win::commands::apply_startup(a.cfg.settings.bool("start_on_boot", false));

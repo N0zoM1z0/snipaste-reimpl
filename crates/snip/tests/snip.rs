@@ -19,6 +19,10 @@ fn screen() -> Image {
 }
 
 fn snipper() -> Snipper {
+    snipper_with(SnipConfig::default())
+}
+
+fn snipper_with(cfg: SnipConfig) -> Snipper {
     let regions = Regions {
         regions: vec![
             Region { rect: Rect::new(100, 100, 400, 300), depth: 0, window: 0 },
@@ -27,7 +31,7 @@ fn snipper() -> Snipper {
         ],
     };
     let src = SnipSource { screen: screen(), monitors: vec![Monitor { rect: Rect::new(0, 0, W as i32, H as i32), scale: 1.0 }], regions, cursor: None };
-    Snipper::new(src, SnipConfig::default())
+    Snipper::new(src, cfg)
 }
 
 fn p(x: f32, y: f32) -> Pt {
@@ -198,4 +202,63 @@ fn alt_tap_toggles_auxiliary_lines() {
     s.handle(Input::KeyDown(Key::Alt, Mods::ALT));
     s.handle(Input::KeyUp(Key::Alt, Mods::NONE));
     assert_eq!(render(&s).pixel(5, 600), reference.pixel(5, 600));
+}
+
+#[test]
+fn element_mode_asks_the_platform_one_question_at_a_time() {
+    // No magnifier or tips: the test finds the highlight by unmasked pixels.
+    let mut s = snipper_with(SnipConfig { magnifier: false, show_tips: false, ..SnipConfig::default() });
+    let asks = |fx: &[Effect]| fx.iter().filter_map(|e| if let Effect::FindElements(p) = e { Some(*p) } else { None }).collect::<Vec<_>>();
+    // Window mode never asks.
+    assert!(asks(&s.handle(Input::Move(p(300.0, 300.0)))).is_empty());
+    // Tab enters element mode and asks about the pointer.
+    let fx = s.handle(Input::KeyDown(Key::Tab, Mods::NONE));
+    assert_eq!(asks(&fx), [Point::new(300, 300)]);
+    // While the question is out, moving does not ask again.
+    assert!(asks(&s.handle(Input::Move(p(310.0, 305.0)))).is_empty());
+    // The answer (for the old point) asks about where the pointer is now.
+    let button = Rect::new(290, 290, 40, 30);
+    let panel = Rect::new(280, 280, 200, 100);
+    let fx = s.handle(Input::Elements(Point::new(300, 300), vec![button, panel]));
+    assert_eq!(asks(&fx), [Point::new(310, 305)]);
+    // The answer drives the highlight: deepest element first, the wheel walks out.
+    s.handle(Input::Elements(Point::new(310, 305), vec![button, panel]));
+    let (rects, _) = render_highlight(&mut s);
+    assert_eq!(rects, button);
+    s.handle(Input::Wheel(p(310.0, 305.0), 1.0, Mods::NONE));
+    assert_eq!(render_highlight(&mut s).0, panel);
+    s.handle(Input::Wheel(p(310.0, 305.0), 1.0, Mods::NONE));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(100, 100, 400, 300), "then the window");
+    s.handle(Input::Wheel(p(310.0, 305.0), 1.0, Mods::NONE));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(100, 100, 400, 300), "no further than the window");
+    // Where the answer does not reach, the snapshot's child windows are used.
+    s.handle(Input::Wheel(p(310.0, 305.0), -1.0, Mods::NONE));
+    s.handle(Input::Wheel(p(310.0, 305.0), -1.0, Mods::NONE));
+    s.handle(Input::Move(p(150.0, 150.0)));
+    s.handle(Input::Elements(Point::new(150, 150), vec![]));
+    assert_eq!(render_highlight(&mut s).0, Rect::new(120, 130, 120, 40));
+    // A click takes the highlighted element.
+    s.handle(Input::Down(p(150.0, 150.0), Button::Left, Mods::NONE));
+    s.handle(Input::Up(p(150.0, 150.0), Button::Left, Mods::NONE));
+    assert_eq!(s.selection(), Some(Rect::new(120, 130, 120, 40)));
+    assert!(asks(&s.handle(Input::Move(p(200.0, 200.0)))).is_empty(), "no questions once selected");
+}
+
+/// The highlighted (unmasked) rectangle, found by comparing a frame with the screenshot.
+fn render_highlight(s: &mut Snipper) -> (Rect, Image) {
+    let mut f = Image::new(W, H, Order::Bgra);
+    s.render(&mut f, Rect::new(0, 0, W as i32, H as i32), &BoxShaper);
+    let shot = screen();
+    let (mut x0, mut y0, mut x1, mut y1) = (W as i32, H as i32, -1, -1);
+    for y in 0..H {
+        for x in 0..W {
+            if f.pixel(x, y) == shot.pixel(x, y) {
+                x0 = x0.min(x as i32);
+                y0 = y0.min(y as i32);
+                x1 = x1.max(x as i32);
+                y1 = y1.max(y as i32);
+            }
+        }
+    }
+    (Rect::new(x0, y0, x1 - x0 + 1, y1 - y0 + 1), f)
 }

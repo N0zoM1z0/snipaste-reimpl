@@ -15,7 +15,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | HDR color correction (SDR white level) | | P5 | open |
 | | Refresh screenshot keeping annotations; long-press refresh | Pro | P2 | done (F5; long press open) |
 | **Detection** | Window detection (z-order, DWM frame, cloaked/transparent filtered, exclusions) | | P2 | done |
-| | UI-element detection (Tab / wheel; parent/child), safe mode for listed programs | wheel: Pro | P2 | partial (child windows; UIA open) |
+| | UI-element detection (Tab / wheel; parent/child), safe mode for listed programs | wheel: Pro | P2 | done (UI Automation, asynchronous, child windows meanwhile; safe mode for listed programs open) |
 | | Animated region transitions | Pro | P2 | open |
 | **Selection** | Drag, square, keyboard move/grow/shrink, LMB+WASD, Space-move, Ctrl-centre | | P2 | done |
 | | Ctrl+A active/all screens; history areas (R / Shift+R, loop) | | P2 | done |

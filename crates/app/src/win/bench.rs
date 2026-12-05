@@ -36,7 +36,7 @@ pub fn capture(args: &[String]) -> i32 {
         };
         let t1 = Instant::now();
         let monitors = sp_win::screen::monitors(origin);
-        let regions = sp_win::screen::snapshot_regions(origin, std::process::id(), &|_| false);
+        let (regions, _) = sp_win::screen::snapshot_regions(origin, std::process::id(), &|_| false);
         let cursor = sp_win::screen::capture_cursor().map(|(i, p)| (i, Point::new(p.x - origin.x, p.y - origin.y)));
         let t2 = Instant::now();
         size = (screen.width(), screen.height());
@@ -153,6 +153,7 @@ pub fn selftest_prefs(args: &[String]) -> i32 {
                 tray_added: false,
                 dupl: None,
         crosshair: None,
+        uia: None,
             });
             crate::win::prefs::open();
             let hwnd = crate::win::prefs::window().ok_or("no window")?;
@@ -225,14 +226,19 @@ pub fn selftest_groups(_args: &[String]) -> i32 {
     on_hidden_desktop("groups", run_groups_selftest)
 }
 
+/// UI Automation element lookup against standard controls on a hidden desktop.
+pub fn selftest_elements(_args: &[String]) -> i32 {
+    on_hidden_desktop("elements", run_elements_selftest)
+}
+
 /// Runs `f` on a thread attached to a new, invisible desktop and reports.
-fn on_hidden_desktop(name: &'static str, f: fn() -> Result<String, String>) -> i32 {
+fn on_hidden_desktop(name: &'static str, f: fn(isize) -> Result<String, String>) -> i32 {
     let handle = std::thread::spawn(move || -> Result<String, String> {
         unsafe {
             let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-{name}-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None)
                 .map_err(|e| format!("CreateDesktopW: {e}"))?;
             SetThreadDesktop(desk).map_err(|e| format!("SetThreadDesktop: {e}"))?;
-            let r = f();
+            let r = f(desk.0 as isize);
             let _ = CloseDesktop(desk);
             r
         }
@@ -272,11 +278,12 @@ fn install_test_app() -> Result<(), String> {
         tray_added: false,
         dupl: None,
         crosshair: None,
+        uia: None,
     });
     Ok(())
 }
 
-fn run_pin_selftest() -> Result<String, String> {
+fn run_pin_selftest(_desk: isize) -> Result<String, String> {
     use crate::win::pins;
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindow, WM_KEYDOWN, WM_MOUSEWHEEL};
@@ -457,6 +464,7 @@ fn run_selftest(out: &std::path::Path) -> Result<String, String> {
         tray_added: false,
         dupl: None,
         crosshair: None,
+        uia: None,
     });
     let (w, h) = (900u32, 600u32);
     let t = Instant::now();
@@ -531,7 +539,7 @@ fn run_selftest(out: &std::path::Path) -> Result<String, String> {
     ))
 }
 
-fn run_groups_selftest() -> Result<String, String> {
+fn run_groups_selftest(_desk: isize) -> Result<String, String> {
     use crate::win::{groups, pins};
     install_test_app()?;
     let dir = std::env::temp_dir().join(format!("sp-selftest-groups-{}", std::process::id()));
@@ -598,4 +606,80 @@ fn run_groups_selftest() -> Result<String, String> {
     groups::test_reset(None);
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+fn run_elements_selftest(desk: isize) -> Result<String, String> {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::MapWindowPoints;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+    unsafe {
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> windows::Win32::Foundation::LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("SpElementsTest"), ..Default::default() };
+        RegisterClassW(&class);
+        let top = CreateWindowExW(WINDOW_EX_STYLE(0), w!("SpElementsTest"), w!("Elements"), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 640, 420, None, None, inst, None).map_err(|e| e.to_string())?;
+        let child = |ex: WINDOW_EX_STYLE, class: windows::core::PCWSTR, text: windows::core::PCWSTR, style: u32, r: (i32, i32, i32, i32), id: usize| {
+            CreateWindowExW(ex, class, text, WS_CHILD | WS_VISIBLE | WINDOW_STYLE(style), r.0, r.1, r.2, r.3, top, HMENU(id as *mut _), inst, None).unwrap_or_default()
+        };
+        let button = child(WINDOW_EX_STYLE(0), w!("BUTTON"), w!("Press"), BS_PUSHBUTTON as u32, (20, 20, 120, 32), 1);
+        let list = child(WS_EX_CLIENTEDGE, w!("LISTBOX"), w!(""), LBS_NOTIFY as u32, (20, 80, 220, 160), 2);
+        for item in ["alpha", "beta", "gamma"] {
+            let h = HSTRING::from(item);
+            SendMessageW(list, LB_ADDSTRING, WPARAM(0), LPARAM(h.as_ptr() as isize));
+        }
+        let _edit = child(WS_EX_CLIENTEDGE, w!("EDIT"), w!("text"), 0, (280, 20, 200, 28), 3);
+        let _ = windows::Win32::Graphics::Gdi::UpdateWindow(top);
+        let finder = sp_win::uia::ElementFinder::on_desktop(desk);
+        let ask = |x: i32, y: i32| -> Result<(Vec<Rect>, std::time::Duration), String> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let t = std::time::Instant::now();
+            finder.find(top.0 as isize, x, y, Box::new(move |c| {
+                let _ = tx.send(c);
+            }));
+            // UIA calls back into this thread's windows: keep pumping.
+            let mut m = MSG::default();
+            loop {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                if let Ok(c) = rx.try_recv() {
+                    return Ok((c, t.elapsed()));
+                }
+                if t.elapsed() > std::time::Duration::from_secs(10) {
+                    return Err("no answer from the UI Automation worker".into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let screen_rect = |h: HWND| {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(h, &mut r);
+            Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+        };
+        let center = |r: Rect| (r.x + r.width / 2, r.y + r.height / 2);
+        let br = screen_rect(button);
+        let (chain, t1) = ask(center(br).0, center(br).1)?;
+        if chain.first() != Some(&br) {
+            return Err(format!("button {br:?}: chain {chain:?}"));
+        }
+        // The second list item, in screen coordinates.
+        let mut ir = RECT::default();
+        SendMessageW(list, LB_GETITEMRECT, WPARAM(1), LPARAM(&mut ir as *mut _ as isize));
+        let mut pts = [POINT { x: ir.left, y: ir.top }, POINT { x: ir.right, y: ir.bottom }];
+        MapWindowPoints(list, None, &mut pts);
+        let item = Rect::new(pts[0].x, pts[0].y, pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        let lr = screen_rect(list);
+        let (chain2, t2) = ask(center(item).0, center(item).1)?;
+        let deepest_ok = chain2.first().is_some_and(|r| r.intersect(item) == Some(*r) || *r == item);
+        if !deepest_ok || !chain2.iter().any(|r| r.contains(sp_core::Point::new(lr.x + 3, lr.y + 3))) {
+            return Err(format!("list item {item:?} in {lr:?}: chain {chain2:?}"));
+        }
+        let _ = DestroyWindow(top);
+        Ok(format!("elements selftest ok: button in {t1:.1?}, list item {} levels in {t2:.1?}", chain2.len()))
+    }
 }

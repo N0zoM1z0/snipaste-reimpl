@@ -1,5 +1,6 @@
 //! Input events in desktop pixels (the captured virtual screen's coordinates).
 
+use sp_core::{Point, Rect};
 use sp_paint::Pt;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,4 +63,8 @@ pub enum Input {
     TextCommitted(String),
     /// The text edit was cancelled.
     TextCancelled,
+    /// UI elements the platform found at a point (answer to
+    /// `Effect::FindElements`): rectangles in desktop pixels, deepest
+    /// first, without the top-level window.
+    Elements(Point, Vec<Rect>),
 }

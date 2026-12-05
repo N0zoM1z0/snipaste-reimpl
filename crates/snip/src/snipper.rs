@@ -139,6 +139,9 @@ pub enum Effect {
     History(i32),
     /// Recapture the screen, keeping selection and annotations.
     Refresh,
+    /// Look up the UI elements at a desktop point (element mode); the
+    /// platform answers with `Input::Elements`.
+    FindElements(Point),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,6 +179,10 @@ pub struct Snipper {
     hover: Option<Rect>,
     element_mode: bool,
     element_level: u32,
+    /// The platform's latest answer: where it was asked, the element chain.
+    found: Option<(Point, Vec<Rect>)>,
+    /// A question is out (its point).
+    asking: Option<Point>,
     pub scene: Scene,
     pub editor: Annotator,
     toolbar_visible: bool,
@@ -205,6 +212,8 @@ impl Snipper {
             hover: None,
             element_mode: cfg.detect_elements,
             element_level: 0,
+            found: None,
+            asking: None,
             scene: Scene::new(),
             editor: Annotator::new(cfg.palette.clone(), cfg.theme),
             toolbar_visible: true,
@@ -510,6 +519,15 @@ impl Snipper {
             }
             Input::TextCommitted(text) => self.editor.commit_text(&mut self.scene, text),
             Input::TextCancelled => self.editor.cancel_text(),
+            Input::Elements(at, chain) => {
+                self.asking = None;
+                self.found = Some((at, chain));
+                if matches!(self.phase, Phase::Detect | Phase::Pending { .. }) {
+                    self.hover = self.detect_at(ipt(self.pointer));
+                }
+                // The pointer moved on meanwhile: ask about where it is now.
+                self.ask_elements(&mut fx);
+            }
         }
         let mut damage = self.damage(before);
         if self.scene.len() != scene_before || matches!(fx.last(), Some(Effect::Redraw(_))) {
@@ -528,6 +546,7 @@ impl Snipper {
             Phase::Detect => {
                 self.hover = self.detect_at(ip);
                 fx.push(Effect::Cursor(CursorShape::Cross));
+                self.ask_elements(fx);
             }
             Phase::Pending { start } => {
                 if start.dist(p) >= DRAG_THRESHOLD {
@@ -575,11 +594,42 @@ impl Snipper {
             return None;
         }
         let r = if self.element_mode {
-            self.src.regions.element_at(p, self.element_level)
+            let chain = self.element_chain(p);
+            chain.get((self.element_level as usize).min(chain.len().saturating_sub(1))).copied()
         } else {
-            self.src.regions.window_at(p)
+            self.src.regions.window_at(p).map(|r| r.rect)
         };
-        r.and_then(|r| r.rect.intersect(self.bounds()))
+        r.and_then(|r| r.intersect(self.bounds()))
+    }
+
+    /// Elements at `p`, deepest first, ending with the window: the
+    /// platform's answer where it covers `p`, else the snapshot's child windows.
+    fn element_chain(&self, p: Point) -> Vec<Rect> {
+        let Some(win) = self.src.regions.window_at(p) else { return Vec::new() };
+        let mut chain: Vec<Rect> = match &self.found {
+            Some((_, found)) if found.iter().any(|r| r.contains(p)) => found.iter().filter(|r| r.contains(p) && r.intersect(win.rect).is_some()).copied().collect(),
+            _ => {
+                let levels = self.src.regions.levels_at(p);
+                (0..levels).filter_map(|l| self.src.regions.element_at(p, l).map(|r| r.rect)).collect()
+            }
+        };
+        chain.push(win.rect);
+        chain.dedup();
+        chain
+    }
+
+    /// In element mode, asks the platform for the elements under the pointer
+    /// (one question at a time; the answer asks again if the pointer moved).
+    fn ask_elements(&mut self, fx: &mut Vec<Effect>) {
+        let p = ipt(self.pointer);
+        if !self.element_mode || !matches!(self.phase, Phase::Detect | Phase::Pending { .. }) || !self.bounds().contains(p) {
+            return;
+        }
+        if self.asking.is_some() || self.found.as_ref().is_some_and(|(at, _)| *at == p) {
+            return;
+        }
+        self.asking = Some(p);
+        fx.push(Effect::FindElements(p));
     }
 
     fn handle_at(&self, p: Pt) -> Option<Handle> {
@@ -735,20 +785,21 @@ impl Snipper {
         }
     }
 
-    fn on_wheel(&mut self, _p: Pt, d: f32, _m: Mods, _fx: &mut Vec<Effect>) {
+    fn on_wheel(&mut self, _p: Pt, d: f32, _m: Mods, fx: &mut Vec<Effect>) {
         if self.editor.wheel(d) {
             return;
         }
         if self.selection.is_none() {
             // The wheel walks UI elements (enters element mode).
             self.element_mode = true;
-            let levels = self.src.regions.levels_at(ipt(self.pointer));
+            let levels = self.element_chain(ipt(self.pointer)).len() as u32;
             if d > 0.0 {
                 self.element_level = (self.element_level + 1).min(levels.saturating_sub(1));
             } else {
                 self.element_level = self.element_level.saturating_sub(1);
             }
             self.hover = self.detect_at(ipt(self.pointer));
+            self.ask_elements(fx);
         }
     }
 
@@ -841,6 +892,7 @@ impl Snipper {
                     self.element_mode = !self.element_mode;
                     self.element_level = 0;
                     self.hover = self.detect_at(ipt(self.pointer));
+                    self.ask_elements(fx);
                 }
             }
             (Key::Space, false, _) => self.toolbar_visible = !self.toolbar_visible,
