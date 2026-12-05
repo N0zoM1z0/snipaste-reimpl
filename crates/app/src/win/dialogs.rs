@@ -38,6 +38,7 @@ pub fn prompt(title: &str, label: &str, initial: &str, check: Option<(&str, bool
             lpszClassName: w!("SnipasteReimplPrompt"),
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH((15 + 1) as *mut _), // COLOR_BTNFACE + 1
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: crate::win::icon::resource_icon(),
             ..Default::default()
         };
         RegisterClassW(&class);

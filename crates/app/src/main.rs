@@ -5,6 +5,8 @@
 
 mod config;
 mod history;
+#[macro_use]
+mod log;
 mod textimg;
 #[cfg(windows)]
 mod win;

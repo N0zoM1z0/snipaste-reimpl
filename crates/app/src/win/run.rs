@@ -18,6 +18,8 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("--selftest-pin") => return crate::win::bench::selftest_pin(&args[1..]),
         Some("--selftest-groups") => return crate::win::bench::selftest_groups(&args[1..]),
         Some("--selftest-elements") => return crate::win::bench::selftest_elements(&args[1..]),
+        Some("--selftest-html") => return crate::win::bench::selftest_html(&args[1..]),
+        Some("--selftest-clipboard") => return crate::win::bench::selftest_clipboard(&args[1..]),
         Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(&args[1..]),
         Some("--selftest-prefs") => return crate::win::bench::selftest_prefs(&args[1..]),
         _ => {}
@@ -38,6 +40,8 @@ pub fn main(args: Vec<String>) -> i32 {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    crate::log::init(&app_dir, || crate::win::output::expand_now("$yyyy-MM-dd HH:mm:ss.zzz$", ""));
+    log!("start: snipaste-reimpl {} ({})", env!("CARGO_PKG_VERSION"), std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
     let cfg = Config::load(&app_dir, inv.config.as_deref());
     let Ok((msg, snip_hwnd)) = app::create_windows() else { return 1 };
     let (tx, rx) = channel();
@@ -78,8 +82,11 @@ pub fn main(args: Vec<String>) -> i32 {
         a.dupl = sp_win::dxgi::Duplication::new().ok();
     }
     let failed = app::register_hotkeys(&mut a);
+    log!("hotkeys: {} registered, in use elsewhere: [{}]", a.hotkeys.len(), failed.join(", "));
     if !failed.is_empty() {
         eprintln!("hotkeys already in use: {}", failed.join(", "));
+        let list = failed.join(", ");
+        crate::win::commands::run_on_ui(move || crate::win::commands::notify("Hotkeys", &format!("Already used by another program: {list}. Change them in Preferences.")));
     }
     if !a.cfg.settings.bool("hide_tray_icon", false) {
         app::add_tray(&mut a);

@@ -94,6 +94,14 @@ missing), `win`, or `tesseract` (`OCR/tesseract_executable`,
 `OCR/tesseract_options`). `OCR/model_dir` points elsewhere. The engine is
 loaded on first use (~0.1 s) and released after three idle minutes.
 
+## Diagnostics
+
+`snipaste-reimpl.log` next to the executable records start-up, hotkey
+registration (a tray notice appears when a hotkey is taken by another
+program), every paste (what the clipboard held and what came of it, with
+the clipboard's format names when nothing usable was found) and panics.
+It is kept under 1 MB.
+
 ## Self-tests (no window on your desktop)
 
 ```text
@@ -101,6 +109,8 @@ snipaste-reimpl --selftest-snip <dir>    snipping window on a hidden desktop, Qu
 snipaste-reimpl --selftest-pin           image windows on a hidden desktop (SP_SELFTEST_DIR=<dir> saves an annotated frame)
 snipaste-reimpl --selftest-groups        image groups on a hidden desktop (SP_SELFTEST_DIR=<dir> saves the Group Manager)
 snipaste-reimpl --selftest-elements      UI Automation element lookup on standard controls (hidden desktop)
+snipaste-reimpl --selftest-html <samples> <out>       HTML samples pinned through `paste --html`
+snipaste-reimpl --selftest-clipboard <samples> <out>  the paste hotkey with each HTML sample on a private clipboard (own window station)
 snipaste-reimpl --selftest-ocr [models]  Windows OCR and the built-in engine on rendered text
 snipaste-reimpl --selftest-prefs <png>   picture of the Preferences window
 snipaste-reimpl --bench-capture [N]      timings of a snip start (captures into memory only)

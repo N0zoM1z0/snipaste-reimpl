@@ -52,3 +52,4 @@ desktop.ini
 *.onnx
 ppocr_keys*.txt
 /ocr/
+snipaste-reimpl*.log

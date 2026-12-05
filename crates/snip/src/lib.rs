@@ -4,6 +4,7 @@
 //! captures the screen, forwards input, presents [`Snipper::render`]ed
 //! rectangles and performs the [`Effect`]s.
 
+pub mod art;
 pub mod detect;
 pub mod editor;
 pub mod input;

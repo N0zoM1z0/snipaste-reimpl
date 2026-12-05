@@ -112,6 +112,45 @@ pub fn set_text(owner: HWND, text: &str) -> bool {
     }
 }
 
+/// Puts HTML ("HTML Format", the bytes as given, NUL-terminated) and its
+/// plain text on the clipboard.
+pub fn set_html(owner: HWND, cf_html: &str, text: &str) -> bool {
+    if !open(owner) {
+        return false;
+    }
+    let mut html = cf_html.as_bytes().to_vec();
+    html.push(0);
+    let mut units: Vec<u8> = text.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    units.extend_from_slice(&[0, 0]);
+    unsafe {
+        let _ = EmptyClipboard();
+        let ok = global(&html).is_some_and(|h| SetClipboardData(html_format(), h).is_ok());
+        let ok = ok && global(&units).is_some_and(|h| SetClipboardData(CF_UNICODETEXT, h).is_ok());
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Names of the formats on the clipboard (diagnostics).
+pub fn formats(owner: HWND) -> Vec<String> {
+    use windows::Win32::System::DataExchange::{EnumClipboardFormats, GetClipboardFormatNameW};
+    let mut out = Vec::new();
+    if !open(owner) {
+        return out;
+    }
+    unsafe {
+        let mut f = EnumClipboardFormats(0);
+        while f != 0 && out.len() < 64 {
+            let mut buf = [0u16; 128];
+            let n = GetClipboardFormatNameW(f, &mut buf);
+            out.push(if n > 0 { String::from_utf16_lossy(&buf[..n as usize]) } else { format!("#{f}") });
+            f = EnumClipboardFormats(f);
+        }
+        let _ = CloseClipboard();
+    }
+    out
+}
+
 /// Raw bytes of one clipboard format, if present.
 pub fn get(owner: HWND, format: u32) -> Option<Vec<u8>> {
     unsafe {

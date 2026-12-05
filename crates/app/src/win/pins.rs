@@ -293,12 +293,25 @@ fn pin_full(img: Image, source: Source, at: Option<Point>, anim: Option<Frames>)
 pub fn paste_clipboard() {
     // A closed pin comes back first.
     if let Some(pin) = with_pins(|p| p.closed.pop()).flatten() {
+        log!("paste: recovered a closed image window ({} more closed)", with_pins(|p| p.closed.len()).unwrap_or(0));
         create_window(pin, flash_on_paste());
         save_session();
         return;
     }
     let owner = with_app(|a| a.msg).unwrap_or_default();
-    let Some(content) = sp_win::clipboard::read(owner) else { return };
+    let Some(content) = sp_win::clipboard::read(owner) else {
+        log!("paste: nothing usable on the clipboard; formats: [{}]", sp_win::clipboard::formats(owner).join(", "));
+        return;
+    };
+    log!(
+        "paste: {}",
+        match &content {
+            sp_win::clipboard::Content::Image(b) => format!("image, {} bytes", b.len()),
+            sp_win::clipboard::Content::Files(f) => format!("{} file(s)", f.len()),
+            sp_win::clipboard::Content::Html(h) => format!("HTML, {} bytes", h.len()),
+            sp_win::clipboard::Content::Text(t) => format!("text, {} chars", t.chars().count()),
+        }
+    );
     match content {
         sp_win::clipboard::Content::Image(bytes) => {
             if let Ok(img) = sp_image::codec::decode(&bytes) {
@@ -374,8 +387,15 @@ fn pin_html(html: &str, at: Option<Point>) {
     }
     let (area, scale) = sp_win::screen::work_area_at(at.unwrap_or(Point::new(c.x, c.y)));
     let max_width = (900.0 * scale).min(area.width as f32 * 0.8);
-    let Some(img) = with_app(|a| crate::textimg::render_html(html, &a.cfg, max_width, &a.shaper)) else { return };
+    let t = std::time::Instant::now();
+    let Some(img) = with_app(|a| crate::textimg::render_html(html, &a.cfg, max_width, &a.shaper)) else {
+        log!("paste: HTML not rendered (application state busy)");
+        return;
+    };
+    log!("paste: HTML rendered {}x{} in {:.0} ms", img.width(), img.height(), t.elapsed().as_secs_f64() * 1e3);
     if img.width() <= 1 && img.height() <= 1 {
+        log!("paste: the HTML has no visible content; pasting its text");
+        pin_text_at(&html_to_text(html), Source::Html(html.to_string()), at);
         return;
     }
     pin_with_source(img, Source::Html(html.to_string()), at);

@@ -165,6 +165,7 @@ pub fn open() {
             lpszClassName: w!("SnipasteReimplPrefs"),
             hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH((15 + 1) as *mut _), // COLOR_BTNFACE + 1
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: crate::win::icon::resource_icon(),
             ..Default::default()
         };
         RegisterClassW(&class);

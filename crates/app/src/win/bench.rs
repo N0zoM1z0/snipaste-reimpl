@@ -228,6 +228,143 @@ pub fn selftest_groups(_args: &[String]) -> i32 {
     on_hidden_desktop("groups", run_groups_selftest)
 }
 
+/// `--selftest-html <samples dir> <out dir>`: pins each HTML sample through
+/// the paste path on a hidden desktop and saves the window pictures.
+pub fn selftest_html(args: &[String]) -> i32 {
+    HTML_ARGS.with(|a| *a.borrow_mut() = args.to_vec());
+    let args = args.to_vec();
+    let h = std::thread::spawn(move || -> Result<String, String> {
+        unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-html-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None)
+                .map_err(|e| format!("CreateDesktopW: {e}"))?;
+            SetThreadDesktop(desk).map_err(|e| format!("SetThreadDesktop: {e}"))?;
+            let r = run_html_selftest(&args);
+            let _ = CloseDesktop(desk);
+            r
+        }
+    });
+    match h.join() {
+        Ok(Ok(r)) => {
+            println!("{r}");
+            0
+        }
+        Ok(Err(e)) => {
+            eprintln!("selftest failed: {e}");
+            1
+        }
+        Err(_) => {
+            eprintln!("selftest panicked");
+            1
+        }
+    }
+}
+
+/// `--selftest-clipboard <samples dir> <out dir>`: the paste hotkey path
+/// with each HTML sample on the clipboard. Runs in a private (unnamed)
+/// window station, whose clipboard is not the user's.
+pub fn selftest_clipboard(args: &[String]) -> i32 {
+    use windows::Win32::System::StationsAndDesktops::{CreateWindowStationW, SetProcessWindowStation};
+    let args = args.to_vec();
+    let h = std::thread::spawn(move || -> Result<String, String> {
+        unsafe {
+            let winsta = CreateWindowStationW(windows::core::PCWSTR::null(), 0, 0x37F /* WINSTA_ALL_ACCESS */, None).map_err(|e| format!("CreateWindowStationW: {e}"))?;
+            SetProcessWindowStation(winsta).map_err(|e| format!("SetProcessWindowStation: {e}"))?;
+            let desk = CreateDesktopW(&HSTRING::from("Default"), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None).map_err(|e| format!("CreateDesktopW: {e}"))?;
+            SetThreadDesktop(desk).map_err(|e| format!("SetThreadDesktop: {e}"))?;
+            run_clipboard_selftest(&args)
+        }
+    });
+    match h.join() {
+        Ok(Ok(r)) => {
+            println!("{r}");
+            0
+        }
+        Ok(Err(e)) => {
+            eprintln!("selftest failed: {e}");
+            1
+        }
+        Err(_) => {
+            eprintln!("selftest panicked");
+            1
+        }
+    }
+}
+
+fn run_clipboard_selftest(args: &[String]) -> Result<String, String> {
+    use crate::win::pins;
+    let (Some(dir), Some(out)) = (args.first(), args.get(1)) else { return Err("usage: --selftest-clipboard <samples dir> <out dir>".into()) };
+    install_test_app()?;
+    let owner = crate::win::app::with_app(|a| a.msg).ok_or("no app")?;
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    files.sort();
+    let mut report = Vec::new();
+    for f in files {
+        let html = std::fs::read_to_string(&f).map_err(|e| e.to_string())?;
+        let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if !sp_win::clipboard::set_html(owner, &html, &sp_text::to_plain_text(&html)) {
+            report.push(format!("{name}: could not set the clipboard"));
+            continue;
+        }
+        let kind = match sp_win::clipboard::read(owner) {
+            Some(sp_win::clipboard::Content::Html(_)) => "html",
+            Some(sp_win::clipboard::Content::Text(_)) => "text",
+            Some(sp_win::clipboard::Content::Image(_)) => "image",
+            Some(sp_win::clipboard::Content::Files(_)) => "files",
+            None => "nothing",
+        };
+        let before = pins::test_state().len();
+        let t = std::time::Instant::now();
+        pins::paste_clipboard();
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let state = pins::test_state();
+        if state.len() != before + 1 {
+            report.push(format!("{name}: read as {kind}, NO WINDOW ({ms:.0} ms)"));
+            continue;
+        }
+        if let Some(frame) = pins::test_frame(state.last().unwrap().0) {
+            let png = sp_image::codec::encode_png(&frame, &Default::default()).map_err(|e| e.to_string())?;
+            std::fs::write(std::path::Path::new(out).join(format!("clip-{name}.png")), png).map_err(|e| e.to_string())?;
+            report.push(format!("{name}: read as {kind}, {}x{} in {ms:.0} ms", frame.width(), frame.height()));
+        }
+    }
+    Ok(report.join("\n"))
+}
+
+thread_local! {
+    static HTML_ARGS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn run_html_selftest(args: &[String]) -> Result<String, String> {
+    use crate::win::pins;
+    let (Some(dir), Some(out)) = (args.first(), args.get(1)) else { return Err("usage: --selftest-html <samples dir> <out dir>".into()) };
+    install_test_app()?;
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    files.sort();
+    let mut report = Vec::new();
+    for f in files {
+        let html = std::fs::read_to_string(&f).map_err(|e| e.to_string())?;
+        let before = pins::test_state().len();
+        let t = std::time::Instant::now();
+        pins::paste_command(sp_cli::PasteArgs { source: sp_cli::PasteSource::Html(html), pos: Some((100, 100)) });
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        let state = pins::test_state();
+        let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if state.len() != before + 1 {
+            report.push(format!("{name}: NO WINDOW ({ms:.0} ms)"));
+            continue;
+        }
+        let hwnd = state.last().unwrap().0;
+        if let Some(frame) = pins::test_frame(hwnd) {
+            let mut shown = Image::filled(frame.width(), frame.height(), Order::Bgra, Rgba::rgb(200, 200, 200));
+            sp_image::composite::blend(&mut shown, &frame, 0, 0, 255);
+            let png = sp_image::codec::encode_png(&shown, &Default::default()).map_err(|e| e.to_string())?;
+            std::fs::write(std::path::Path::new(out).join(format!("{name}.png")), png).map_err(|e| e.to_string())?;
+            report.push(format!("{name}: {}x{} in {ms:.0} ms", frame.width(), frame.height()));
+        }
+    }
+    Ok(report.join("\n"))
+}
+
 /// UI Automation element lookup against standard controls on a hidden desktop.
 pub fn selftest_elements(_args: &[String]) -> i32 {
     on_hidden_desktop("elements", run_elements_selftest)

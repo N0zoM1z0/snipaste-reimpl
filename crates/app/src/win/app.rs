@@ -347,16 +347,16 @@ pub fn start_snip(args: SnipArgs) {
     let pid = std::process::id();
     let (regions, windows) = sp_win::screen::snapshot_regions(origin, pid, &|h| crate::win::pins::is_pin(h));
     let src = SnipSource { screen, monitors, regions, cursor };
-    open_session(src, vs, args, title, started);
-    with_app(|a| {
-        if let Some(s) = a.snip.as_mut() {
-            s.windows = windows;
-        }
-    });
+    open_session_with(src, vs, args, title, started, windows);
 }
 
 /// Opens the snipping window over `vs` (screen coordinates) for `src`.
 pub fn open_session(src: SnipSource, vs: Rect, args: SnipArgs, title: String, started: Instant) {
+    open_session_with(src, vs, args, title, started, Vec::new());
+}
+
+/// [`open_session`] with the handles of the snapshot's top-level windows.
+fn open_session_with(src: SnipSource, vs: Rect, args: SnipArgs, title: String, started: Instant, windows: Vec<isize>) {
     let origin = Point::new(vs.x, vs.y);
     let Some((snip_hwnd, cfg)) = with_app(|a| (a.snip_hwnd, a.cfg.snip_config())) else { return };
     let mut snipper = Snipper::new(src, cfg);
@@ -394,9 +394,16 @@ pub fn open_session(src: SnipSource, vs: Rect, args: SnipArgs, title: String, st
         output: args.output.clone(),
         title,
         started,
-        windows: Vec::new(),
+        windows,
     };
     with_app(|a| a.snip = Some(session));
+    // The region under the cursor is highlighted in the very first frame.
+    let mut cursor = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+    }
+    let first_move = sp_paint::Pt::new((cursor.x - origin.x) as f32 + 0.5, (cursor.y - origin.y) as f32 + 0.5);
+    let first_fx = with_app(|a| a.snip.as_mut().map(|s| s.snipper.handle(Input::Move(first_move)))).flatten().unwrap_or_default();
     // Outputs for a fixed area run without showing the window (unless --hold).
     if fixed.is_some() && args.output.is_some() && !args.hold {
         finish(OutputKind::Copy, args.shadow == Some(true), true);
@@ -409,6 +416,8 @@ pub fn open_session(src: SnipSource, vs: Rect, args: SnipArgs, title: String, st
         let _ = InvalidateRect(snip_hwnd, None, false);
         let _ = UpdateWindow(snip_hwnd);
     }
+    // Cursor shape and the element question for the first position.
+    dispatch(snip_hwnd, first_fx.into_iter().filter(|e| !matches!(e, Effect::Redraw(_))).collect());
     trace("snip ready", started);
 }
 
