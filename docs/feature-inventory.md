@@ -16,7 +16,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Refresh screenshot keeping annotations; long-press refresh | Pro | P2 | done (F5; long press open) |
 | **Detection** | Window detection (z-order, DWM frame, cloaked/transparent filtered, exclusions) | | P2 | done |
 | | UI-element detection (Tab / wheel; parent/child), safe mode for listed programs | wheel: Pro | P2 | done (MSAA hit-test descent like the reference, re-checks, wheel levels, animated transitions, `crashes` / `exclude_from_detection`) |
-| | Animated region transitions | Pro | P2 | open |
+| | Animated region transitions | Pro | P2 | done (88 ms out-circ, as the reference) |
 | **Selection** | Drag, square, keyboard move/grow/shrink, LMB+WASD, Space-move, Ctrl-centre | | P2 | done |
 | | Ctrl+A active/all screens; history areas (R / Shift+R, loop) | | P2 | done |
 | | Size label with editable size; units px / dip / pt | units: Pro | P2 | partial (label; editing/units open) |
@@ -78,7 +78,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Every CLI command of [02-command-line.md](reverse-engineering/02-command-line.md) | bold ones: Pro | P1 (parse), P4 | parsing done (`sp-cli`); execution P4 |
 | | Run on startup (incl. elevated), process priority | | P4 | done (process priority open) |
 | | Hide windows while a file dialog is open | Pro | P4 | open |
-| | Theme color (follow system), interface font, language | follow system: Pro | P4 | partial (theme color key; follow system open) |
+| | Theme color (follow system), interface font, language | follow system: Pro | P4 | partial (theme color, follow the Windows accent color; interface font and language open) |
 | **Settings** | Preferences window (all tabs), Restore Defaults, open/switch config file | | P4 | partial (compact window; full tabs open) |
 | | `config.ini` compatible read/write, Advanced Configs | | P1 | core done (`sp-settings`; real file round-trips byte for byte) |
 | | Naming rules (date/time, window title, environment variables) | | P1 | core done (`pattern::expand`, oracle-verified) |
