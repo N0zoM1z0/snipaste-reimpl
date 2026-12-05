@@ -14,6 +14,12 @@ pub struct TextMask {
 pub trait TextShaper {
     /// Lays out `text` (lines separated by `\n`) and rasterizes it.
     fn rasterize(&self, text: &str, font: &FontSpec) -> TextMask;
+
+    /// The size [`TextShaper::rasterize`] would produce (layout).
+    fn measure(&self, text: &str, font: &FontSpec) -> (f32, f32) {
+        let m = self.rasterize(text, font);
+        (m.width as f32, m.height as f32)
+    }
 }
 
 /// A deterministic stand-in used in tests and when no shaper is available:
@@ -21,6 +27,14 @@ pub trait TextShaper {
 pub struct BoxShaper;
 
 impl TextShaper for BoxShaper {
+    fn measure(&self, text: &str, font: &FontSpec) -> (f32, f32) {
+        let em = font.size.max(1.0);
+        let (cw, lh) = ((em * 0.6).round(), (em * 1.3).round());
+        let lines: Vec<&str> = text.split('\n').collect();
+        let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+        (cols * cw, lines.len() as f32 * lh)
+    }
+
     fn rasterize(&self, text: &str, font: &FontSpec) -> TextMask {
         let em = font.size.max(1.0);
         let (cw, ch, lh) = ((em * 0.6).round() as u32, em.round() as u32, (em * 1.3).round() as u32);

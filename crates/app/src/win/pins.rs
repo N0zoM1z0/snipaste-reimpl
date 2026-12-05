@@ -317,8 +317,7 @@ pub fn paste_clipboard() {
             }
         }
         sp_win::clipboard::Content::Html(html) => {
-            let text = html_to_text(&html);
-            pin_text(&text, Source::Html(html));
+            pin_html(&html, None);
         }
         sp_win::clipboard::Content::Text(text) => {
             if let Some(c) = Rgba::parse_loose(&text) {
@@ -336,7 +335,7 @@ pub fn paste_command(p: sp_cli::PasteArgs) {
     match p.source {
         sp_cli::PasteSource::Clipboard => paste_clipboard(),
         sp_cli::PasteSource::Plain(t) => pin_text_at(&t, Source::Text(t.clone()), at),
-        sp_cli::PasteSource::Html(h) => pin_text_at(&html_to_text(&h), Source::Html(h.clone()), at),
+        sp_cli::PasteSource::Html(h) => pin_html(&h, at),
         sp_cli::PasteSource::Files(files) => {
             for f in files {
                 pin_file(&f, at);
@@ -357,15 +356,29 @@ fn pin_text_at(text: &str, source: Source, at: Option<Point>) {
     pin_with_source(img, source, at);
 }
 
-/// Very small HTML → text conversion (tags removed, entities decoded,
-/// block elements as line breaks). Rich HTML rendering is `sp-text`'s job.
+/// The text of an HTML fragment (clipboard "HTML Format" included).
 pub fn html_to_text(html: &str) -> String {
-    // The clipboard's "HTML Format" carries a header; keep the fragment.
-    let body = match (html.find("<!--StartFragment-->"), html.find("<!--EndFragment-->")) {
-        (Some(a), Some(b)) if b > a => &html[a + 20..b],
-        _ => html,
-    };
-    crate::textimg::strip_html(body)
+    sp_text::to_plain_text(html)
+}
+
+/// Pins HTML as rich text (`Paste/ignore_text_format`: as plain text).
+fn pin_html(html: &str, at: Option<Point>) {
+    let plain = with_app(|a| a.cfg.settings.bool("Paste/ignore_text_format", false)).unwrap_or(false);
+    if plain {
+        pin_text_at(&html_to_text(html), Source::Html(html.to_string()), at);
+        return;
+    }
+    let mut c = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut c);
+    }
+    let (area, scale) = sp_win::screen::work_area_at(at.unwrap_or(Point::new(c.x, c.y)));
+    let max_width = (900.0 * scale).min(area.width as f32 * 0.8);
+    let Some(img) = with_app(|a| crate::textimg::render_html(html, &a.cfg, max_width, &a.shaper)) else { return };
+    if img.width() <= 1 && img.height() <= 1 {
+        return;
+    }
+    pin_with_source(img, Source::Html(html.to_string()), at);
 }
 
 fn color_card(c: Rgba) -> Image {

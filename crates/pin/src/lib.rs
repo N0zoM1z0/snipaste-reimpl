@@ -705,8 +705,10 @@ impl Pin {
                     fx.push(Redraw);
                 }
                 (Key::Char('c'), Mods { ctrl: true, shift: true, .. }) => {
-                    if let Source::Text(t) | Source::Html(t) = &self.source {
-                        fx.push(CopyText(t.clone()));
+                    match &self.source {
+                        Source::Text(t) => fx.push(CopyText(t.clone())),
+                        Source::Html(h) => fx.push(CopyText(sp_text::to_plain_text(h))),
+                        _ => {}
                     }
                 }
                 (Key::Char('c'), Mods { ctrl: true, .. }) | (Key::Insert, Mods { ctrl: true, .. }) => fx.push(Copy),

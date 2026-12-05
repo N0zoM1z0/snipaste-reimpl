@@ -13,6 +13,7 @@ sp-formats.workspace = true
 sp-image.workspace = true
 sp-paint.workspace = true
 sp-snip.workspace = true
+sp-text.workspace = true
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["gif"] }

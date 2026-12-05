@@ -11,6 +11,7 @@ members = [
     "crates/pin",
     "crates/barcode",
     "crates/ocr",
+    "crates/text",
     "crates/win",
     "crates/app",
     "oracle",
@@ -34,6 +35,7 @@ sp-snip = { path = "crates/snip" }
 sp-pin = { path = "crates/pin" }
 sp-barcode = { path = "crates/barcode" }
 sp-ocr = { path = "crates/ocr" }
+sp-text = { path = "crates/text" }
 sp-win = { path = "crates/win" }
 
 [workspace.lints.rust]

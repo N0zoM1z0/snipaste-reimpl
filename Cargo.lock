@@ -918,6 +918,7 @@ dependencies = [
  "sp-pin",
  "sp-settings",
  "sp-snip",
+ "sp-text",
  "sp-win",
  "tiny-skia",
  "windows",
@@ -995,6 +996,7 @@ dependencies = [
  "sp-image",
  "sp-paint",
  "sp-snip",
+ "sp-text",
 ]
 
 [[package]]
@@ -1012,6 +1014,15 @@ dependencies = [
  "sp-image",
  "sp-paint",
  "tiny-skia",
+]
+
+[[package]]
+name = "sp-text"
+version = "0.1.0"
+dependencies = [
+ "sp-core",
+ "sp-image",
+ "sp-paint",
 ]
 
 [[package]]

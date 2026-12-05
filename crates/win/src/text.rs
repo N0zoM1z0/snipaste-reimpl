@@ -38,6 +38,17 @@ pub struct GdiShaper {
 const MASK_CACHE_MAX_TEXT: usize = 120;
 const MASK_CACHE_ENTRIES: usize = 128;
 
+fn new_cache() -> Cache {
+    unsafe {
+        let screen = GetDC(HWND::default());
+        let dc = CreateCompatibleDC(screen);
+        ReleaseDC(HWND::default(), screen);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0x00FF_FFFF));
+        Cache { dc, fonts: HashMap::new(), dib: None, original_bitmap: None }
+    }
+}
+
 impl Default for GdiShaper {
     fn default() -> Self {
         Self { default_family: "Microsoft YaHei UI".into(), cache: RefCell::new(None), masks: RefCell::new(Vec::new()) }
@@ -86,6 +97,25 @@ fn create_font(family: &str, font: &FontSpec) -> HFONT {
 }
 
 impl TextShaper for GdiShaper {
+    /// The text's advance box (no overhang padding), without drawing.
+    fn measure(&self, text: &str, font: &FontSpec) -> (f32, f32) {
+        let mut wtext: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().collect();
+        if wtext.is_empty() {
+            return (0.0, 0.0);
+        }
+        let family = if font.family.is_empty() { self.default_family.clone() } else { font.family.clone() };
+        let mut guard = self.cache.borrow_mut();
+        let cache = guard.get_or_insert_with(new_cache);
+        let key = (family.clone(), font.size.round() as u32, font.bold, font.italic);
+        let hfont = *cache.fonts.entry(key).or_insert_with(|| create_font(&family, font));
+        unsafe {
+            SelectObject(cache.dc, hfont);
+            let mut r = RECT::default();
+            DrawTextW(cache.dc, &mut wtext, &mut r, DT_CALCRECT | DT_NOPREFIX | DT_EXPANDTABS);
+            ((r.right - r.left).max(0) as f32, (r.bottom - r.top).max(0) as f32)
+        }
+    }
+
     fn rasterize(&self, text: &str, font: &FontSpec) -> TextMask {
         if text.len() > MASK_CACHE_MAX_TEXT {
             return self.rasterize_uncached(text, font);
@@ -118,14 +148,7 @@ impl GdiShaper {
         }
         let family = if font.family.is_empty() { self.default_family.clone() } else { font.family.clone() };
         let mut guard = self.cache.borrow_mut();
-        let cache = guard.get_or_insert_with(|| unsafe {
-            let screen = GetDC(HWND::default());
-            let dc = CreateCompatibleDC(screen);
-            ReleaseDC(HWND::default(), screen);
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(0x00FF_FFFF));
-            Cache { dc, fonts: HashMap::new(), dib: None, original_bitmap: None }
-        });
+        let cache = guard.get_or_insert_with(new_cache);
         let key = (family.clone(), font.size.round() as u32, font.bold, font.italic);
         let hfont = *cache.fonts.entry(key).or_insert_with(|| create_font(&family, font));
         unsafe {
@@ -165,7 +188,9 @@ impl GdiShaper {
             for y in 0..h {
                 std::ptr::write_bytes(bits.add((y * dw * 4) as usize), 0, (w * 4) as usize);
             }
-            let mut rr = RECT { left: 1, top: 0, right: w as i32, bottom: h as i32 };
+            // Drawn at the left edge: the mask's origin is the text's origin
+            // (the 2 extra columns on the right take overhangs).
+            let mut rr = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
             DrawTextW(cache.dc, &mut wtext, &mut rr, DT_NOPREFIX | DT_EXPANDTABS);
             let _ = windows::Win32::Graphics::Gdi::GdiFlush();
             let mut data = vec![0u8; (w * h) as usize];

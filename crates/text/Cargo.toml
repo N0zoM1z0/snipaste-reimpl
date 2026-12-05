@@ -1,0 +1,16 @@
+[package]
+name = "sp-text"
+description = "Rich text for snipaste-reimpl: an HTML subset (clipboard fragments) laid out and rendered through a text shaper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sp-core.workspace = true
+sp-image.workspace = true
+sp-paint.workspace = true
+
+[lints]
+workspace = true

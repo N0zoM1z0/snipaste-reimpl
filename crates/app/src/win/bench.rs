@@ -342,6 +342,22 @@ fn run_pin_selftest(_desk: isize) -> Result<String, String> {
     pins::paste_command(sp_cli::PasteArgs { source: sp_cli::PasteSource::Plain("Hello 截图\nsecond line".into()), pos: Some((100, 100)) });
     let text = pins::test_state();
     let tr = text.first().ok_or("text pin missing")?.1;
+    // Rich HTML.
+    let html = r#"<h2>Release notes <small style="color:#888">v2.11</small></h2>
+<p>Snipaste <b>reimplemented</b> in <i>Rust</i>: <span style="background:#fff2a8">fast</span>, <u>small</u>, <s>bloated</s>, <a href="https://example.com">link</a>, <code>code()</code>.</p>
+<ul><li>截图、贴图、标注</li><li>Groups &amp; OCR<ol><li>nested one</li><li>nested two</li></ol></li></ul>
+<table border="1"><tr><th>Key</th><th>Action</th></tr><tr><td>F1</td><td>Snip</td></tr><tr><td style="background:#e8f0ff">F3</td><td>Paste as image window</td></tr></table>
+<pre>fn main() {
+    println!("hi");
+}</pre><blockquote>Quoted text, wrapped when it is long enough to need wrapping in a narrow window.</blockquote>"#;
+    pins::paste_command(sp_cli::PasteArgs { source: sp_cli::PasteSource::Html(html.into()), pos: Some((150, 150)) });
+    let html_hwnd = pins::test_state().last().map(|s| s.0).ok_or("HTML pin missing")?;
+    if let (Some(dir), Some(frame)) = (std::env::var_os("SP_SELFTEST_DIR"), pins::test_frame(html_hwnd)) {
+        let mut shown = Image::filled(frame.width(), frame.height(), Order::Bgra, Rgba::rgb(200, 200, 200));
+        sp_image::composite::blend(&mut shown, &frame, 0, 0, 255);
+        let png = sp_image::codec::encode_png(&shown, &Default::default()).map_err(|e| e.to_string())?;
+        std::fs::write(std::path::Path::new(&dir).join("pin_html.png"), png).map_err(|e| e.to_string())?;
+    }
     let annotated = pin_annotation_selftest(&real)?;
     let animated = pin_animation_selftest()?;
     Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}, {annotated}, {animated}", tr.width, tr.height))
