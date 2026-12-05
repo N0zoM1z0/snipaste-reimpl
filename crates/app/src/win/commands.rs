@@ -67,22 +67,42 @@ fn copy_text(text: &str) {
     sp_win::clipboard::set_text(owner, text);
 }
 
-/// OCR with the configured engine (`OCR/provider`: `win` or `tesseract`).
+/// The built-in OCR models' folder: `OCR/model_dir`, default `ocr` next to the executable.
+pub fn ocr_model_dir(settings: &sp_settings::Settings) -> std::path::PathBuf {
+    let dir = settings.string("OCR/model_dir", "");
+    if dir.is_empty() {
+        let exe = std::env::current_exe().unwrap_or_default();
+        exe.parent().map(|p| p.join("ocr")).unwrap_or_else(|| "ocr".into())
+    } else {
+        crate::config::expand_env(&dir).into()
+    }
+}
+
+/// Recognizes text with `OCR/provider`: `builtin` (PP-OCR, the default;
+/// Windows OCR when its models are missing), `win` or `tesseract`.
+/// Call off the UI thread.
+pub fn recognize(provider: &str, models: &std::path::Path, tesseract: (&str, &str), img: &Image) -> Result<sp_ocr::OcrResult, String> {
+    if provider.eq_ignore_ascii_case("tesseract") {
+        return sp_ocr::Tesseract { executable: tesseract.0.into(), options: sp_cli::split_command(tesseract.1) }.recognize(img);
+    }
+    if !provider.eq_ignore_ascii_case("win") && sp_ocr::ppocr::find_models(models).is_some() {
+        return sp_ocr::ppocr::shared(models)?.recognize(img);
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    sp_win::ocr::WindowsOcr.recognize(img)
+}
+
+/// OCR with the configured engine; the text is copied and pinned.
 pub fn ocr_image(img: Image) {
-    let (provider, exe, opts) = with_app(|a| {
+    let (provider, models, exe, opts) = with_app(|a| {
         let s = &a.cfg.settings;
-        (s.string("OCR/provider", "win"), s.string("OCR/tesseract_executable", "tesseract"), s.string("OCR/tesseract_options", ""))
+        (s.string("OCR/provider", "builtin"), ocr_model_dir(s), s.string("OCR/tesseract_executable", "tesseract"), s.string("OCR/tesseract_options", ""))
     })
     .unwrap_or_default();
     std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        let result = if provider.eq_ignore_ascii_case("tesseract") {
-            sp_ocr::Tesseract { executable: exe.into(), options: sp_cli::split_command(&opts) }.recognize(&img)
-        } else {
-            sp_win::ocr::WindowsOcr.recognize(&img)
-        };
+        let result = recognize(&provider, &models, (&exe, &opts), &img);
         run_on_ui(move || match result {
             Ok(r) if !r.lines.is_empty() => {
                 let text = r.text();

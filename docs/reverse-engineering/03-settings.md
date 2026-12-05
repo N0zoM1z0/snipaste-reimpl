@@ -76,7 +76,7 @@ names seen in a real file. "Adv." marks keys documented as Advanced Configs
 | `Annotate` | `auto_select_on_creation` (Adv.), `instant_update_on_keyboard_modifier` |
 | `Hotkey` | one entry per global action (e.g. `snip`), `enable` (all global hotkeys on/off; only the toggle hotkey stays registered when off), `all`, `super_snip`, `mod_key_for_super_snip` |
 | `Hotkey2` | `exchange_wasd_and_arrow_keys` (Adv.), `allow_simple_hotkeys` (Adv.) |
-| `OCR` | `provider`, `win_lang`, `tesseract_executable`, `tesseract_options`, `baidu_api`, `baidu_api_key`, `baidu_secret_key`, `baidu_lang`, `play_sound`, `sound_file` |
+| `OCR` | `provider`, `win_lang`, `tesseract_executable`, `tesseract_options`, `baidu_api`, `baidu_api_key`, `baidu_secret_key`, `baidu_lang`, `play_sound`, `sound_file` (ours adds `provider=builtin` and `model_dir`; the Baidu keys are kept but unused) |
 | `Misc` | `uppercase_hex_color` (Adv.), `auto_download_max_image_size_mb` (Adv., 20), `double_tap_interval` (Adv., 400 ms), `software_metadata` (Adv., true), `allowed_url_schemes`, `keep_responsive`, `squeeze_memory`, `preload_dlls_*`, `preload_buffer_size_kb`, `reload_config_interval_sec`, `save_config_interval_sec`, `reload_image_plugins_timer`, `dev_mode` |
 | `Log` | `level`, `file` (Adv., `splog.txt`), `flush_interval` (Adv., 0), `rotate` (Adv., 1), `rotate_size_mb` (Adv., 2.0), `max_dumps`, `silent_crash` |
 | `Update` | update checker and its proxy (`check_on_start`, `check_every`, `include_beta`, `proxy_*`, …) — not reimplemented; the keys are preserved |

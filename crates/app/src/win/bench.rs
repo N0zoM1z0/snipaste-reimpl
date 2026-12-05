@@ -169,8 +169,9 @@ pub fn selftest_prefs(args: &[String]) -> i32 {
     }
 }
 
-/// Windows OCR on rendered text (no window involved).
-pub fn selftest_ocr() -> i32 {
+/// OCR on rendered text (no window involved): Windows OCR, and the
+/// built-in PP-OCR when its models are found (`--selftest-ocr [models dir]`).
+pub fn selftest_ocr(args: &[String]) -> i32 {
     let img = crate::textimg::render_with(
         "Hello Snipaste 2026\n文字识别 测试",
         &sp_paint::FontSpec { size: 36.0, ..Default::default() },
@@ -179,25 +180,31 @@ pub fn selftest_ocr() -> i32 {
         16,
         &GdiShaper::default(),
     );
-    let r = std::thread::spawn(move || {
-        unsafe {
-            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    let models = args.first().map(std::path::PathBuf::from).unwrap_or_else(|| crate::win::commands::ocr_model_dir(&sp_settings::Settings::default()));
+    let mut ok = true;
+    for provider in ["win", "builtin"] {
+        if provider == "builtin" && sp_ocr::ppocr::find_models(&models).is_none() {
+            println!("builtin: no models in {}, skipped", models.display());
+            continue;
         }
-        use sp_ocr::OcrEngine;
-        sp_win::ocr::WindowsOcr.recognize(&img)
-    })
-    .join();
-    match r {
-        Ok(Ok(res)) => {
-            println!("OCR lines: {:?}", res.lines);
-            if res.text().contains("Snipaste 2026") { 0 } else { 1 }
+        let (img, models) = (img.clone(), models.clone());
+        let t = std::time::Instant::now();
+        let r = std::thread::spawn(move || crate::win::commands::recognize(provider, &models, ("", ""), &img)).join();
+        match r {
+            Ok(Ok(res)) => {
+                // Windows OCR splits rarer CJK glyphs; only ours must get them.
+                let pass = res.text().contains("Snipaste 2026") && (provider == "win" || res.text().contains("文字识别"));
+                println!("{provider}: {:?} in {:.0?}{}", res.lines, t.elapsed(), if pass { "" } else { " MISMATCH" });
+                ok &= pass;
+            }
+            Ok(Err(e)) => {
+                eprintln!("{provider}: OCR failed: {e}");
+                ok = false;
+            }
+            Err(_) => ok = false,
         }
-        Ok(Err(e)) => {
-            eprintln!("OCR failed: {e}");
-            1
-        }
-        Err(_) => 1,
     }
+    if ok { 0 } else { 1 }
 }
 
 /// Pins on a hidden desktop: zoom, rotate, close/recover, destroy, text pins.

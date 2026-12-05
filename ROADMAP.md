@@ -63,7 +63,7 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 
 ## P5 — Recognition, import, other platforms — partly done
 
-- [x] OCR: Windows OCR (WinRT), Tesseract; CJK lines joined correctly (`--selftest-ocr`).
+- [x] OCR: built-in PP-OCRv4 (detection + recognition, pure-Rust `rten` inference, models fetched by script), Windows OCR (WinRT), Tesseract; CJK lines joined correctly (`--selftest-ocr`).
 - [x] QR / barcode scan and decode (rxing; light-on-dark codes).
 - [x] The reference's `config.ini` is read and written in place (same keys and format).
-- [ ] Baidu OCR, HDR correction, import of the reference's history and groups, macOS and Linux shells.
+- [ ] HDR correction, import of the reference's history and groups, macOS and Linux shells.

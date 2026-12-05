@@ -38,7 +38,7 @@ sp-settings  every setting with its reference key and default; config.ini (QSett
              @Variant values) read/write; file-name patterns; key bindings
 sp-cli       the reference command grammar (snip/paste/… and -o outputs) as typed commands
 sp-barcode   QR / barcode decoding (pure Rust)
-sp-ocr       OCR provider trait; Tesseract (process) and Baidu (HTTP) providers
+sp-ocr       OCR provider trait; built-in PP-OCR (rten), Tesseract (process)
 sp-platform  platform traits: capture, monitors, windows/elements, clipboard, hotkeys,
              tray, instance channel, text shaping, OCR engine, sound, notifications
 sp-win       Windows implementation of sp-platform (Win32, DXGI, DirectWrite, UIA, WinRT OCR)

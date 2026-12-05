@@ -47,3 +47,8 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Built-in OCR models (fetched by scripts/fetch-ocr-models.*)
+*.onnx
+ppocr_keys*.txt
+/ocr/

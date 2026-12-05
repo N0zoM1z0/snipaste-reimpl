@@ -16,7 +16,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Some("--bench-capture") => return crate::win::bench::capture(&args[1..]),
         Some("--selftest-snip") => return crate::win::bench::selftest_snip(&args[1..]),
         Some("--selftest-pin") => return crate::win::bench::selftest_pin(&args[1..]),
-        Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(),
+        Some("--selftest-ocr") => return crate::win::bench::selftest_ocr(&args[1..]),
         Some("--selftest-prefs") => return crate::win::bench::selftest_prefs(&args[1..]),
         _ => {}
     }

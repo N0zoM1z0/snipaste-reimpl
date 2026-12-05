@@ -93,6 +93,9 @@ impl Config {
         c.copy_without_hash = s.bool("Interface/copy_without_sharp", false);
         c.corner_radius = s.float("Snip/corner_radius", 0.0) as f32;
         c.anchors_threshold = s.int("Snip/anchors_threshold", 0) as i32;
+        c.show_tips = s.bool("Snip/show_tips", true);
+        c.magnifier_tips = s.bool("Interface/show_magnifier_tips", true);
+        c.no_aux_toggle = s.bool("Snip/disable_auxiliary_lines", false);
         c
     }
 

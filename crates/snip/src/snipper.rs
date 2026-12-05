@@ -53,8 +53,12 @@ pub struct SnipConfig {
     pub middle_click_action: OutputKind,
     pub corner_radius: f32,
     pub palette: Vec<Rgba>,
-    /// Key-binding tips panel and magnifier hints.
+    /// Key-binding tips panel.
     pub show_tips: bool,
+    /// The magnifier's key hint line.
+    pub magnifier_tips: bool,
+    /// Alt never toggles auxiliary lines.
+    pub no_aux_toggle: bool,
 }
 
 impl Default for SnipConfig {
@@ -79,6 +83,8 @@ impl Default for SnipConfig {
             corner_radius: 0.0,
             palette: DEFAULT_PALETTE.to_vec(),
             show_tips: true,
+            magnifier_tips: true,
+            no_aux_toggle: false,
         }
     }
 }
@@ -389,7 +395,7 @@ impl Snipper {
         let cell = (7.0 * scale).round() as i32;
         let n = self.cfg.magnifier_pixels as i32;
         let w = n * cell;
-        let lines = if self.cfg.show_tips { 3.0 } else { 2.0 };
+        let lines = if self.cfg.magnifier_tips { 3.0 } else { 2.0 };
         let h = w + (20.0 * lines * scale).round() as i32;
         let screen = self.monitor_at(ipt(self.pointer)).rect;
         let off = (20.0 * scale) as i32;
@@ -560,7 +566,7 @@ impl Snipper {
             Input::KeyUp(k, _) => {
                 if k == Key::Alt {
                     self.magnifier_forced = false;
-                    if std::mem::take(&mut self.alt_pending) {
+                    if std::mem::take(&mut self.alt_pending) && !self.cfg.no_aux_toggle {
                         self.aux_on = !self.aux_on;
                     }
                 }
@@ -1419,13 +1425,13 @@ impl Snipper {
         let c = self.pixel(p);
         let fmt = ColorFormat::ALL[self.format_index];
         let info_y = r.y + n * cell;
-        let lines = if self.cfg.show_tips { 3 } else { 2 };
+        let lines = if self.cfg.magnifier_tips { 3 } else { 2 };
         let line_h = (r.height - n * cell) / lines;
         let size = (line_h as f32 * 0.6).max(8.0);
         let lw = r.width;
         draw_label(work, Rect::new(r.x, info_y, lw, line_h), &format!("({}, {})", p.x, p.y), size, Rgba::WHITE, Rgba::rgb(20, 20, 20), shaper);
         draw_label(work, Rect::new(r.x, info_y + line_h, lw, line_h), &format!("{}: {}", fmt.label(), c.format(fmt)), size, Rgba::WHITE, Rgba::rgb(20, 20, 20), shaper);
-        if self.cfg.show_tips {
+        if self.cfg.magnifier_tips {
             let hint = Rgba::rgb(150, 150, 150);
             draw_label(work, Rect::new(r.x, info_y + 2 * line_h, lw, line_h), "C copy · Shift format", size * 0.9, hint, Rgba::rgb(20, 20, 20), shaper);
         }

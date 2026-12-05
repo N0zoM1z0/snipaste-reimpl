@@ -2,6 +2,9 @@
 //! adds the system engine (Windows OCR, later macOS Vision). [`Tesseract`]
 //! runs an installed `tesseract` executable, as the reference does.
 
+#[cfg(feature = "ppocr")]
+pub mod ppocr;
+
 use std::path::PathBuf;
 use std::process::Command;
 

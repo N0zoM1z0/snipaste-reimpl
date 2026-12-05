@@ -1,14 +1,22 @@
 [package]
 name = "sp-ocr"
-description = "Text recognition providers for snipaste-reimpl (engine trait, Tesseract)"
+description = "Text recognition for snipaste-reimpl: built-in PP-OCR (pure Rust inference), Tesseract, engine trait"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["ppocr"]
+ppocr = ["dep:rten", "dep:rten-tensor"]
+
 [dependencies]
+sp-core.workspace = true
 sp-image.workspace = true
+# Pure-Rust ONNX inference (MSRV 1.89 for 0.24).
+rten = { version = "=0.24.0", default-features = false, features = ["onnx_format"], optional = true }
+rten-tensor = { version = "=0.24.0", optional = true }
 
 [lints]
 workspace = true

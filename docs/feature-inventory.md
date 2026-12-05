@@ -25,7 +25,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Selection thumbnail with configurable shortcut | Pro | P2 | open |
 | **Visual aids** | Magnifier (scale, grid, mask/border/anchors, tips) | | P2 | done |
 | | Color picker: RGB/HEX/HSV/HSL/HSI/CMYK, upper-case, without `#`, color space | HSV & others: Pro | P2 | done (C copies, Shift cycles) |
-| | Cross lines (Alt / auto / never), coordinates, key-binding tips, usage tips | | P2 | partial (cross lines done; tips open) |
+| | Cross lines (Alt / auto / never), coordinates, key-binding tips, usage tips | | P2 | done (Alt toggles cross lines + selection edges; key-binding tips panel; magnifier hints; usage tips open) |
 | **Snip outputs** | Copy, save (dialog, last folder/extension), quick save, pin, print | | P2 | done (print open) |
 | | Auto save to folder; path variables in save folders | variables: Pro | P2 | done |
 | | Copy image as file (Ctrl+Alt+C, naming pattern) | Pro | P2 | done |
@@ -68,7 +68,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | **Groups** | Create, rename, switch (next/prev/name/list), empty, close, flash after switch | | P3 | open |
 | | Group manager, import/export `.zip`, remove empty | manager: Pro | P3 | open |
 | | Session backup and restore; restore off-screen images | | P3 | done (own format) |
-| **Recognition** | OCR (Windows OCR, Tesseract, Baidu; macOS Vision later) | Pro | P5 | done (Windows OCR, Tesseract; Baidu open) |
+| **Recognition** | OCR (Windows OCR, Tesseract, Baidu; macOS Vision later) | Pro | P5 | done (built-in PP-OCR via rten, Windows OCR, Tesseract; Baidu dropped: an offline engine instead) |
 | | QR / barcode scan on screen and from files | Pro | P5 | done (rxing) |
 | **Shell** | Tray icon (colored, theme-adaptive, hidden), tray menu (enhanced with Shift) | | P4 | done (custom icon colors open) |
 | | Global hotkeys for every action + custom commands with blacklists | commands: Pro | P4 | partial (snip, snip+copy, paste, hide/show, click-through) |

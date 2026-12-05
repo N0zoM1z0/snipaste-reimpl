@@ -25,8 +25,11 @@ reference first: both want the same hotkeys.
 While snipping: click a highlighted window or drag an area; arrows move
 it, Ctrl/Shift+arrows grow/shrink it, W/A/S/D move the cursor by a pixel,
 Ctrl+A takes the screen (again: all screens), Tab switches window/element
-detection, Alt shows the magnifier (C copies the color, Shift changes its
-format), Ctrl+1…9 or T/B/E pick tools, Ctrl+Z/Ctrl+Y undo/redo, Enter or
+detection, holding Alt shows the magnifier (C copies the color, Shift
+changes its format) and a single Alt press toggles auxiliary lines through
+the cursor and along the selection's edges (with a pixel grid in the
+magnifier); a panel in a free corner lists the keys for the current state
+(`Snip/show_tips`), Ctrl+1…9 or T/B/E pick tools, Ctrl+Z/Ctrl+Y undo/redo, Enter or
 double click copies, Ctrl+S saves, Ctrl+Shift+S quick-saves, Ctrl+T or
 middle click pins, `,` / `.` replay earlier snips, R reuses earlier areas,
 F5 refreshes the screenshot, Esc or right click leaves.
@@ -60,12 +63,29 @@ Tray menu → Preferences for the common options; everything else is in
 `Snip/fast_capture=true` keeps a DXGI duplication alive for ~23 ms snips
 on one monitor (costs GPU and memory while idle).
 
+## Text recognition (OCR)
+
+The built-in engine runs PaddleOCR's PP-OCRv4 models (Chinese and
+English, Apache-2.0) with pure-Rust inference: offline, no system OCR, no
+external program. The models are not in the repository; fetch them into
+an `ocr` folder next to the executable:
+
+```text
+scripts/fetch-ocr-models.sh <exe folder>/ocr          (bash; HF_ENDPOINT=https://hf-mirror.com for the mirror)
+scripts\fetch-ocr-models.ps1 -Dest <exe folder>\ocr   (PowerShell)
+```
+
+`OCR/provider`: `builtin` (default; Windows OCR when the models are
+missing), `win`, or `tesseract` (`OCR/tesseract_executable`,
+`OCR/tesseract_options`). `OCR/model_dir` points elsewhere. The engine is
+loaded on first use (~0.1 s) and released after three idle minutes.
+
 ## Self-tests (no window on your desktop)
 
 ```text
 snipaste-reimpl --selftest-snip <dir>    snipping window on a hidden desktop, Quick Save checked
 snipaste-reimpl --selftest-pin           image windows on a hidden desktop
-snipaste-reimpl --selftest-ocr           Windows OCR on rendered text
+snipaste-reimpl --selftest-ocr [models]  Windows OCR and the built-in engine on rendered text
 snipaste-reimpl --selftest-prefs <png>   picture of the Preferences window
 snipaste-reimpl --bench-capture [N]      timings of a snip start (captures into memory only)
 ```

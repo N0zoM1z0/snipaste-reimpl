@@ -57,7 +57,7 @@ crates/
   snip/      sp-snip      the snipping window as a state machine (selection, toolbar, magnifier, outputs)
   pin/       sp-pin       image windows as state (view transforms, frame, input)
   barcode/   sp-barcode   QR codes and barcodes (rxing)
-  ocr/       sp-ocr       OCR engine trait, Tesseract
+  ocr/       sp-ocr       OCR engine trait, built-in PP-OCR (pure Rust), Tesseract
   win/       sp-win       Windows: capture, detection, clipboard, GDI text, OCR, dialogs, instance pipe
   app/       sp-app       snipaste-reimpl.exe
 oracle/      sp-oracle    runs the reference isolated (own window station, own config)
