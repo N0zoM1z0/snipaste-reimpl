@@ -1,0 +1,10 @@
+//! The Windows shell.
+
+pub mod app;
+pub mod bench;
+pub mod commands;
+pub mod icon;
+pub mod keys;
+pub mod output;
+pub mod pins;
+pub mod run;

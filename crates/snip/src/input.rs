@@ -1,0 +1,65 @@
+//! Input events in desktop pixels (the captured virtual screen's coordinates).
+
+use sp_paint::Pt;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+impl Mods {
+    pub const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, win: false };
+    pub const SHIFT: Mods = Mods { shift: true, ctrl: false, alt: false, win: false };
+    pub const CTRL: Mods = Mods { shift: false, ctrl: true, alt: false, win: false };
+    pub const CTRL_SHIFT: Mods = Mods { shift: true, ctrl: true, alt: false, win: false };
+    pub const ALT: Mods = Mods { shift: false, ctrl: false, alt: true, win: false };
+    pub const CTRL_ALT: Mods = Mods { shift: false, ctrl: true, alt: true, win: false };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Keys the snipping window reacts to. Printable keys are `Char` in lower case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Esc,
+    Enter,
+    Tab,
+    Space,
+    Backspace,
+    Delete,
+    Insert,
+    Left,
+    Right,
+    Up,
+    Down,
+    F(u8),
+    /// Modifier keys pressed alone (Alt toggles aids, Shift cycles formats).
+    Shift,
+    Ctrl,
+    Alt,
+    Char(char),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Move(Pt),
+    Down(Pt, Button, Mods),
+    Up(Pt, Button, Mods),
+    DoubleClick(Pt, Button, Mods),
+    /// Wheel notches (positive = away from the user).
+    Wheel(Pt, f32, Mods),
+    KeyDown(Key, Mods),
+    KeyUp(Key, Mods),
+    /// The text editor the shell showed for `Effect::EditText` finished.
+    TextCommitted(String),
+    /// The text edit was cancelled.
+    TextCancelled,
+}

@@ -7,6 +7,7 @@
 //! - [`hit`]: hit testing; [`smooth`]: freehand smoothing; [`text`]: the
 //!   text-shaping interface implemented by the platform layer.
 
+pub mod codec;
 pub mod hit;
 pub mod item;
 pub mod render;

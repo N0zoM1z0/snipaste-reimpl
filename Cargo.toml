@@ -7,6 +7,9 @@ members = [
     "crates/image",
     "crates/formats",
     "crates/paint",
+    "crates/snip",
+    "crates/win",
+    "crates/app",
     "oracle",
 ]
 
@@ -24,6 +27,8 @@ sp-settings = { path = "crates/settings" }
 sp-image = { path = "crates/image" }
 sp-formats = { path = "crates/formats" }
 sp-paint = { path = "crates/paint" }
+sp-snip = { path = "crates/snip" }
+sp-win = { path = "crates/win" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

@@ -1,0 +1,232 @@
+//! Measurement and self-test modes. Neither shows anything on the user's
+//! desktop: `--bench-capture` only captures into memory, `--selftest-snip`
+//! runs the snipping window on a private hidden desktop.
+
+use std::time::Instant;
+
+use sp_core::{Point, Rect, Rgba};
+use sp_image::{Image, Order};
+use sp_paint::text::TextShaper;
+use sp_snip::{Region, Regions, SnipConfig, SnipSource, Snipper};
+use sp_win::text::GdiShaper;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, DESKTOP_CONTROL_FLAGS, SetThreadDesktop};
+use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT};
+use windows::core::HSTRING;
+
+fn pct(v: &mut [f64], p: f64) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[((v.len() as f64 * p) as usize).min(v.len() - 1)]
+}
+
+/// Times the steps from "hotkey" to "first frame composed" without any window.
+pub fn capture(args: &[String]) -> i32 {
+    sp_win::screen::enable_dpi_awareness();
+    let n: usize = args.first().and_then(|s| s.parse().ok()).unwrap_or(20);
+    let shaper = GdiShaper::default();
+    let (mut cap, mut snap, mut prep, mut frame, mut total) = (vec![], vec![], vec![], vec![], vec![]);
+    let mut size = (0, 0);
+    for _ in 0..n {
+        let t0 = Instant::now();
+        let vs = sp_win::screen::virtual_screen();
+        let origin = Point::new(vs.x, vs.y);
+        let Some(screen) = sp_win::screen::capture(vs) else {
+            eprintln!("capture failed");
+            return 1;
+        };
+        let t1 = Instant::now();
+        let monitors = sp_win::screen::monitors(origin);
+        let regions = sp_win::screen::snapshot_regions(origin, std::process::id(), &|_| false);
+        let cursor = sp_win::screen::capture_cursor().map(|(i, p)| (i, Point::new(p.x - origin.x, p.y - origin.y)));
+        let t2 = Instant::now();
+        size = (screen.width(), screen.height());
+        let s = Snipper::new(SnipSource { screen, monitors, regions, cursor }, SnipConfig::default());
+        let t3 = Instant::now();
+        let mut back = Image::new(size.0, size.1, Order::Bgra);
+        s.render(&mut back, s.bounds(), &shaper);
+        let t4 = Instant::now();
+        let ms = |a: Instant, b: Instant| (b - a).as_secs_f64() * 1e3;
+        cap.push(ms(t0, t1));
+        snap.push(ms(t1, t2));
+        prep.push(ms(t2, t3));
+        frame.push(ms(t3, t4));
+        total.push(ms(t0, t4));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // DXGI desktop duplication: cold (created per capture) and warm (kept).
+    let (mut cold, mut warm) = (vec![], vec![]);
+    for _ in 0..n.min(10) {
+        let t = Instant::now();
+        let ok = sp_win::dxgi::Duplication::new().and_then(|mut d| d.capture(200)).is_ok();
+        if ok {
+            cold.push(t.elapsed().as_secs_f64() * 1e3);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if let Ok(mut d) = sp_win::dxgi::Duplication::new() {
+        let _ = d.capture(200);
+        for _ in 0..n {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let t = Instant::now();
+            // A frame is only delivered when something changed; time out quickly otherwise.
+            if d.capture(100).is_ok() {
+                warm.push(t.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+    }
+    println!("{}x{} desktop, {n} runs (p50 / p90 ms)", size.0, size.1);
+    if !cold.is_empty() {
+        println!("  {:<30} {:7.2} / {:7.2}", "DXGI capture, cold", pct(&mut cold, 0.5), pct(&mut cold, 0.9));
+    }
+    if !warm.is_empty() {
+        println!("  {:<30} {:7.2} / {:7.2}  ({} frames)", "DXGI capture, warm", pct(&mut warm.clone(), 0.5), pct(&mut warm, 0.9), warm.len());
+    }
+    for (label, v) in [("capture (BitBlt)", &mut cap), ("monitors + windows + cursor", &mut snap), ("prepare (mask copy)", &mut prep), ("first frame (full compose)", &mut frame), ("total", &mut total)] {
+        println!("  {label:<30} {:7.2} / {:7.2}", pct(v, 0.5), pct(v, 0.9));
+    }
+    0
+}
+
+fn synthetic(w: u32, h: u32) -> SnipSource {
+    let mut img = Image::new(w, h, Order::Bgra);
+    for y in 0..h {
+        for x in 0..w {
+            let c = if (100..500).contains(&x) && (80..380).contains(&y) { Rgba::rgb(246, 246, 246) } else { Rgba::rgb((x / 4) as u8, 100, (y / 3) as u8) };
+            img.set_pixel(x, y, c);
+        }
+    }
+    let regions = Regions { regions: vec![Region { rect: Rect::new(100, 80, 400, 300), depth: 0, window: 0 }] };
+    SnipSource { screen: img, monitors: vec![sp_snip::Monitor { rect: Rect::new(0, 0, w as i32, h as i32), scale: 1.0 }], regions, cursor: None }
+}
+
+fn lp(x: i32, y: i32) -> LPARAM {
+    LPARAM(((y as u16 as isize) << 16) | (x as u16 as isize))
+}
+
+/// Drives the real snipping window on a hidden desktop and checks a Quick Save.
+pub fn selftest_snip(args: &[String]) -> i32 {
+    let Some(out_dir) = args.first().cloned() else {
+        eprintln!("usage: --selftest-snip <out_dir>");
+        return 2;
+    };
+    let out = std::path::PathBuf::from(&out_dir);
+    let _ = std::fs::create_dir_all(&out);
+    let handle = std::thread::spawn(move || -> Result<String, String> {
+        unsafe {
+            let desk = CreateDesktopW(&HSTRING::from(format!("sp-selftest-{}", std::process::id())), None, None, DESKTOP_CONTROL_FLAGS(0), 0x1000_0000, None)
+                .map_err(|e| format!("CreateDesktopW: {e}"))?;
+            SetThreadDesktop(desk).map_err(|e| format!("SetThreadDesktop: {e}"))?;
+            let r = run_selftest(&out);
+            let _ = CloseDesktop(desk);
+            r
+        }
+    });
+    match handle.join() {
+        Ok(Ok(report)) => {
+            println!("{report}");
+            0
+        }
+        Ok(Err(e)) => {
+            eprintln!("selftest failed: {e}");
+            1
+        }
+        Err(_) => {
+            eprintln!("selftest panicked");
+            1
+        }
+    }
+}
+
+fn run_selftest(out: &std::path::Path) -> Result<String, String> {
+    use crate::win::app::{self, App};
+    let (msg, snip_hwnd) = app::create_windows().map_err(|e| e.to_string())?;
+    let mut settings = sp_settings::Settings::in_memory();
+    let qs = out.join("quick").join("selftest_$yyyy$.png");
+    settings.set_string("Output/quick_save_path", &qs.to_string_lossy().replace('\\', "/"));
+    let cfg = crate::config::Config { settings, app_dir: out.to_path_buf() };
+    app::install(App {
+        cfg,
+        msg,
+        snip_hwnd,
+        shaper: GdiShaper::default(),
+        snip: None,
+        hotkeys: Vec::new(),
+        cmds: None,
+        recent_areas: Vec::new(),
+        history_pos: None,
+        test_mode: true,
+        tray_added: false,
+        dupl: None,
+    });
+    let (w, h) = (900u32, 600u32);
+    let t = Instant::now();
+    app::open_session(synthetic(w, h), Rect::new(0, 0, w as i32, h as i32), sp_cli::SnipArgs::default(), "Selftest".into(), t);
+    let opened = t.elapsed().as_secs_f64() * 1e3;
+    let send = |m: u32, wp: usize, x: i32, y: i32| unsafe {
+        SendMessageW(snip_hwnd, m, WPARAM(wp), lp(x, y));
+    };
+    // Click inside the detected window: selection = window.
+    send(WM_MOUSEMOVE, 0, 200, 200);
+    send(WM_LBUTTONDOWN, 1, 200, 200);
+    send(WM_LBUTTONUP, 0, 200, 200);
+    let sel = app::with_app(|a| a.snip.as_ref().and_then(|s| s.snipper.selection())).flatten().ok_or("no session")?;
+    if sel != Rect::new(100, 80, 400, 300) {
+        return Err(format!("selection {sel:?}"));
+    }
+    // Rectangle tool from the toolbar, then draw.
+    let tb = sp_snip::toolbar::layout_toolbar(sel, Rect::new(0, 0, w as i32, h as i32), 1.0);
+    let center = |r: Rect| (r.x + r.width / 2, r.y + r.height / 2);
+    let (rx, ry) = center(tb.items[0].1);
+    send(WM_LBUTTONDOWN, 1, rx, ry);
+    send(WM_LBUTTONUP, 0, rx, ry);
+    send(WM_LBUTTONDOWN, 1, 150, 120);
+    send(WM_MOUSEMOVE, 1, 250, 200);
+    send(WM_LBUTTONUP, 0, 250, 200);
+    let items = app::with_app(|a| a.snip.as_ref().map(|s| s.snipper.scene.len())).flatten().unwrap_or(0);
+    if items != 1 {
+        return Err(format!("{items} annotations after drawing"));
+    }
+    // Paint through the real WM_PAINT path and keep the frame.
+    send(WM_PAINT, 0, 0, 0);
+    let frame = app::with_app(|a| a.snip.as_ref().map(|s| s.back.clone())).flatten().ok_or("no frame")?;
+    let png = sp_image::codec::encode_png(&frame.converted(Order::Rgba), &Default::default()).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("frame.png"), png).map_err(|e| e.to_string())?;
+    // Shift + Save button = Quick Save.
+    let save = tb.items.iter().find(|(a, _)| *a == sp_snip::Action::Save).ok_or("no save button")?.1;
+    let (sx, sy) = center(save);
+    send(WM_LBUTTONDOWN, 1 | 4, sx, sy);
+    let t_wait = Instant::now();
+    let dir = out.join("quick");
+    let file = loop {
+        let found = std::fs::read_dir(&dir).ok().and_then(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png")));
+        if let Some(f) = found {
+            break f;
+        }
+        if t_wait.elapsed().as_secs() > 10 {
+            return Err("quick save did not write a file".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let img = sp_image::codec::decode(&std::fs::read(&file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    if (img.width(), img.height()) != (400, 300) {
+        return Err(format!("saved {}x{}", img.width(), img.height()));
+    }
+    // The rectangle's left edge (x 150 → 50 in the snip) is red.
+    let edge = img.pixel(50, 80);
+    if edge != Rgba::rgb(237, 28, 36) {
+        return Err(format!("rectangle edge is {edge:?}"));
+    }
+    let session_closed = app::with_app(|a| a.snip.is_none()).unwrap_or(false);
+    let _ = HWND::default();
+    let text = GdiShaper::default().rasterize("Snipaste 截图 123", &sp_paint::FontSpec { size: 20.0, ..Default::default() });
+    Ok(format!(
+        "selftest ok: session opened in {opened:.1} ms, selection {sel:?}, 1 annotation, quick save {} ({}x{}), window closed: {session_closed}, GDI text mask {}x{} ({} covered px)",
+        file.display(),
+        img.width(),
+        img.height(),
+        text.width,
+        text.height,
+        text.data.iter().filter(|&&v| v > 128).count()
+    ))
+}

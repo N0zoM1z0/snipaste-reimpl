@@ -86,3 +86,25 @@ Blur at σ ≥ 4 runs on a 2×/4×/8× downsampled copy, so wide blurs are
 cheaper than narrow ones. Next steps (P2, when the snipping window uses
 them): split rows/columns over 2–4 threads for full-screen operations and
 render zoomed image windows only for their visible part.
+
+### Snip start-up, first measurement (P2)
+
+`snipaste-reimpl.exe --bench-capture 20` on the development machine
+(2240×1400 at 168 DPI, load ≈ 6), capturing into memory only:
+
+| Stage | p50 / p90 |
+| --- | ---: |
+| Capture with BitBlt | 37 / 49 ms |
+| Monitors, window snapshot, cursor | 1.0 / 1.6 ms |
+| Prepare (shown + masked copies) | 3.4 / 5.2 ms |
+| First frame composed | 8.0 / 12.2 ms |
+| **Total to first frame** | **49 / 66 ms** (reference: 76 / 113 ms, p99 206 ms) |
+| DXGI duplication, created per snip | 114 / 185 ms |
+| DXGI duplication, kept alive | 10 / 17 ms |
+
+BitBlt is the default: a kept-alive duplication would make the total
+≈ 23 ms but holds a D3D11 device and a CPU-readable copy of the screen while
+idle. It is available as `Snip/fast_capture=true` (single monitor; falls
+back to BitBlt). Showing and painting the window adds a few milliseconds
+(`--selftest-snip` opens a session in ~33 ms on a hidden desktop, where
+painting is not throttled by DWM).

@@ -242,6 +242,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "sp-app"
+version = "0.1.0"
+dependencies = [
+ "sp-cli",
+ "sp-core",
+ "sp-formats",
+ "sp-image",
+ "sp-paint",
+ "sp-settings",
+ "sp-snip",
+ "sp-win",
+ "tiny-skia",
+ "windows",
+]
+
+[[package]]
 name = "sp-cli"
 version = "0.1.0"
 
@@ -277,6 +293,7 @@ name = "sp-paint"
 version = "0.1.0"
 dependencies = [
  "sp-core",
+ "sp-formats",
  "sp-image",
  "tiny-skia",
 ]
@@ -286,6 +303,27 @@ name = "sp-settings"
 version = "0.1.0"
 dependencies = [
  "sp-core",
+]
+
+[[package]]
+name = "sp-snip"
+version = "0.1.0"
+dependencies = [
+ "sp-core",
+ "sp-image",
+ "sp-paint",
+ "tiny-skia",
+]
+
+[[package]]
+name = "sp-win"
+version = "0.1.0"
+dependencies = [
+ "sp-core",
+ "sp-image",
+ "sp-paint",
+ "sp-snip",
+ "windows",
 ]
 
 [[package]]

@@ -1,0 +1,91 @@
+//! Process entry for Windows: forwarding to a running instance, start-up,
+//! message loop.
+
+use std::sync::mpsc::channel;
+
+use sp_win::text::GdiShaper;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, PostMessageW, TranslateMessage};
+
+use crate::config::Config;
+use crate::win::app::{self, App, WM_APP_CMD};
+
+pub fn main(args: Vec<String>) -> i32 {
+    match args.first().map(String::as_str) {
+        Some("--bench-capture") => return crate::win::bench::capture(&args[1..]),
+        Some("--selftest-snip") => return crate::win::bench::selftest_snip(&args[1..]),
+        _ => {}
+    }
+    let inv = match sp_cli::parse(&args) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("snipaste-reimpl: {e}");
+            return 2;
+        }
+    };
+    // A running instance takes the command (and answers when done).
+    if sp_win::instance::send(&args).is_some() {
+        return 0;
+    }
+    sp_win::screen::enable_dpi_awareness();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    let cfg = Config::load(&app_dir, inv.config.as_deref());
+    let Ok((msg, snip_hwnd)) = app::create_windows() else { return 1 };
+    let (tx, rx) = channel();
+    let (fwd_tx, fwd_rx) = channel::<(Vec<String>, std::sync::mpsc::Sender<String>)>();
+    let msg_raw = msg.0 as usize;
+    // Bridge: pipe thread → channel → wake the UI thread.
+    std::thread::spawn(move || {
+        while let Ok(req) = fwd_rx.recv() {
+            if tx.send(req).is_err() {
+                return;
+            }
+            unsafe {
+                let _ = PostMessageW(windows::Win32::Foundation::HWND(msg_raw as *mut _), WM_APP_CMD, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+    sp_win::instance::serve(fwd_tx);
+    let mut a = App {
+        cfg,
+        msg,
+        snip_hwnd,
+        shaper: GdiShaper::default(),
+        snip: None,
+        hotkeys: Vec::new(),
+        cmds: Some(rx),
+        recent_areas: Vec::new(),
+        history_pos: None,
+        test_mode: false,
+        tray_added: false,
+        dupl: None,
+    };
+    if a.cfg.settings.bool("Snip/fast_capture", false) {
+        a.dupl = sp_win::dxgi::Duplication::new().ok();
+    }
+    let failed = app::register_hotkeys(&mut a);
+    if !failed.is_empty() {
+        eprintln!("hotkeys already in use: {}", failed.join(", "));
+    }
+    if !a.cfg.settings.bool("hide_tray_icon", false) {
+        app::add_tray(&mut a);
+    }
+    app::install(a);
+    let mut m = MSG::default();
+    unsafe {
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    if let Some(mut a) = app::take() {
+        app::unregister_hotkeys(&mut a);
+        app::remove_tray(&a);
+        let _ = a.cfg.settings.save();
+    }
+    0
+}

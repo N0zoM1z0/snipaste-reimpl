@@ -1,0 +1,166 @@
+use sp_core::{Point, Rect, Rgba};
+use sp_image::{Image, Order};
+use sp_paint::Pt;
+use sp_paint::text::BoxShaper;
+use sp_snip::*;
+
+const W: u32 = 1200;
+const H: u32 = 800;
+
+fn screen() -> Image {
+    let mut img = Image::new(W, H, Order::Bgra);
+    for y in 0..H {
+        for x in 0..W {
+            let c = if (100..500).contains(&x) && (100..400).contains(&y) { Rgba::rgb(240, 240, 240) } else { Rgba::rgb((x / 5) as u8, (y / 4) as u8, 120) };
+            img.set_pixel(x, y, c);
+        }
+    }
+    img
+}
+
+fn snipper() -> Snipper {
+    let regions = Regions {
+        regions: vec![
+            Region { rect: Rect::new(100, 100, 400, 300), depth: 0, window: 0 },
+            Region { rect: Rect::new(120, 130, 120, 40), depth: 1, window: 0 },
+            Region { rect: Rect::new(0, 0, 1200, 800), depth: 0, window: 1 },
+        ],
+    };
+    let src = SnipSource { screen: screen(), monitors: vec![Monitor { rect: Rect::new(0, 0, W as i32, H as i32), scale: 1.0 }], regions, cursor: None };
+    Snipper::new(src, SnipConfig::default())
+}
+
+fn p(x: f32, y: f32) -> Pt {
+    Pt::new(x, y)
+}
+
+fn drag(s: &mut Snipper, a: Pt, b: Pt, m: Mods) -> Vec<Effect> {
+    let mut fx = s.handle(Input::Move(a));
+    fx.extend(s.handle(Input::Down(a, Button::Left, m)));
+    fx.extend(s.handle(Input::Move(Pt::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0))));
+    fx.extend(s.handle(Input::Move(b)));
+    fx.extend(s.handle(Input::Up(b, Button::Left, m)));
+    fx
+}
+
+fn finishes(fx: &[Effect]) -> Vec<OutputKind> {
+    fx.iter().filter_map(|e| if let Effect::Finish { kind, .. } = e { Some(*kind) } else { None }).collect()
+}
+
+#[test]
+fn click_takes_the_detected_window_and_tab_switches_to_elements() {
+    let mut s = snipper();
+    s.handle(Input::Move(p(150.0, 150.0)));
+    s.handle(Input::Down(p(150.0, 150.0), Button::Left, Mods::NONE));
+    s.handle(Input::Up(p(150.0, 150.0), Button::Left, Mods::NONE));
+    assert_eq!(s.selection(), Some(Rect::new(100, 100, 400, 300)));
+    let mut s = snipper();
+    s.handle(Input::KeyDown(Key::Tab, Mods::NONE));
+    s.handle(Input::Move(p(150.0, 150.0)));
+    s.handle(Input::Down(p(150.0, 150.0), Button::Left, Mods::NONE));
+    s.handle(Input::Up(p(150.0, 150.0), Button::Left, Mods::NONE));
+    assert_eq!(s.selection(), Some(Rect::new(120, 130, 120, 40)));
+}
+
+#[test]
+fn drag_selects_and_shift_makes_a_square() {
+    let mut s = snipper();
+    drag(&mut s, p(600.0, 500.0), p(800.0, 560.0), Mods::NONE);
+    assert_eq!(s.selection(), Some(Rect::new(600, 500, 200, 60)));
+    let mut s = snipper();
+    s.handle(Input::KeyDown(Key::Shift, Mods::SHIFT));
+    drag(&mut s, p(600.0, 500.0), p(800.0, 560.0), Mods::SHIFT);
+    assert_eq!(s.selection(), Some(Rect::new(600, 500, 200, 200)));
+}
+
+#[test]
+fn resize_move_and_keyboard_adjustments() {
+    let mut s = snipper();
+    drag(&mut s, p(600.0, 500.0), p(800.0, 600.0), Mods::NONE);
+    // Bottom-right corner handle.
+    drag(&mut s, p(800.0, 600.0), p(850.0, 650.0), Mods::NONE);
+    assert_eq!(s.selection(), Some(Rect::new(600, 500, 250, 150)));
+    // Move from the inside.
+    drag(&mut s, p(700.0, 550.0), p(710.0, 540.0), Mods::NONE);
+    assert_eq!(s.selection(), Some(Rect::new(610, 490, 250, 150)));
+    s.handle(Input::KeyDown(Key::Left, Mods::NONE));
+    assert_eq!(s.selection(), Some(Rect::new(609, 490, 250, 150)));
+    s.handle(Input::KeyDown(Key::Right, Mods::CTRL));
+    assert_eq!(s.selection(), Some(Rect::new(609, 490, 251, 150)));
+    s.handle(Input::KeyDown(Key::Char('a'), Mods::CTRL));
+    assert_eq!(s.selection(), Some(Rect::new(0, 0, 1200, 800)));
+}
+
+#[test]
+fn outputs_from_keys_mouse_and_toolbar() {
+    let mut s = snipper();
+    assert!(s.handle(Input::KeyDown(Key::Esc, Mods::NONE)).contains(&Effect::Abort));
+    drag(&mut s, p(600.0, 500.0), p(800.0, 600.0), Mods::NONE);
+    assert_eq!(finishes(&s.handle(Input::KeyDown(Key::Enter, Mods::NONE))), [OutputKind::Copy]);
+    assert_eq!(finishes(&s.handle(Input::KeyDown(Key::Char('s'), Mods::CTRL_SHIFT))), [OutputKind::QuickSave]);
+    assert_eq!(finishes(&s.handle(Input::KeyDown(Key::Char('t'), Mods::CTRL))), [OutputKind::Pin]);
+    assert_eq!(finishes(&s.handle(Input::DoubleClick(p(700.0, 550.0), Button::Left, Mods::NONE))), [OutputKind::Copy]);
+    assert_eq!(finishes(&s.handle(Input::Down(p(700.0, 550.0), Button::Middle, Mods::NONE))), [OutputKind::Pin]);
+    // Toolbar under the selection, right-aligned: the last button is Copy.
+    let tb = sp_snip::toolbar::layout_toolbar(Rect::new(600, 500, 200, 100), Rect::new(0, 0, 1200, 800), 1.0);
+    let (_, copy) = *tb.items.last().unwrap();
+    let c = Pt::new((copy.x + copy.width / 2) as f32, (copy.y + copy.height / 2) as f32);
+    assert_eq!(finishes(&s.handle(Input::Down(c, Button::Left, Mods::NONE))), [OutputKind::Copy]);
+    // Color and size go to the clipboard as text.
+    let mut s = snipper();
+    s.handle(Input::Move(p(10.0, 8.0)));
+    let fx = s.handle(Input::KeyDown(Key::Char('c'), Mods::NONE));
+    assert!(fx.contains(&Effect::CopyText("2, 2, 120".into())), "{fx:?}");
+}
+
+#[test]
+fn drawing_undo_and_output_image() {
+    let mut s = snipper();
+    drag(&mut s, p(600.0, 500.0), p(800.0, 600.0), Mods::NONE);
+    s.handle(Input::KeyDown(Key::Char('1'), Mods::CTRL)); // rectangle tool
+    assert_eq!(s.tool(), Some(Tool::Shape));
+    drag(&mut s, p(620.0, 520.0), p(700.0, 580.0), Mods::NONE);
+    assert_eq!(s.scene.len(), 1);
+    let out = s.output_image(&BoxShaper).unwrap();
+    assert_eq!((out.width(), out.height()), (200, 100));
+    // The red outline is in the output at the rectangle's left edge.
+    assert_eq!(out.pixel(20, 40), Rgba::rgb(237, 28, 36));
+    s.handle(Input::KeyDown(Key::Char('z'), Mods::CTRL));
+    assert_eq!(s.scene.len(), 0);
+    let out = s.output_image(&BoxShaper).unwrap();
+    assert_eq!(out.pixel(20, 40), screen().pixel(620, 540));
+    // Text goes through the shell's editor.
+    s.handle(Input::KeyDown(Key::Char('t'), Mods::NONE));
+    let fx = s.handle(Input::Down(p(650.0, 550.0), Button::Left, Mods::NONE));
+    assert!(fx.iter().any(|e| matches!(e, Effect::EditText(_))));
+    s.handle(Input::TextCommitted("hello".into()));
+    assert_eq!(s.scene.len(), 1);
+}
+
+#[test]
+fn partial_frames_equal_full_frames() {
+    let mut s = snipper();
+    drag(&mut s, p(600.0, 500.0), p(800.0, 600.0), Mods::NONE);
+    s.handle(Input::KeyDown(Key::Char('1'), Mods::CTRL));
+    drag(&mut s, p(620.0, 520.0), p(700.0, 580.0), Mods::NONE);
+    s.handle(Input::Move(p(650.0, 560.0)));
+    let mut full = Image::new(W, H, Order::Bgra);
+    s.render(&mut full, Rect::new(0, 0, W as i32, H as i32), &BoxShaper);
+    let mut partial = full.clone();
+    partial.data_mut().iter_mut().for_each(|b| *b = 0);
+    for (i, clip) in [Rect::new(0, 0, 700, 400), Rect::new(700, 0, 500, 400), Rect::new(0, 400, 600, 400), Rect::new(600, 400, 600, 400)].iter().enumerate() {
+        s.render(&mut partial, *clip, &BoxShaper);
+        let _ = i;
+    }
+    assert!(full == partial, "tiled rendering differs from a full frame");
+}
+
+#[test]
+fn damage_covers_what_changes() {
+    let mut s = snipper();
+    let fx = s.handle(Input::Move(p(150.0, 150.0)));
+    let rects: Vec<Rect> = fx.iter().filter_map(|e| if let Effect::Redraw(r) = e { Some(*r) } else { None }).collect();
+    // The hovered window and the magnifier near the cursor are repainted.
+    assert!(rects.iter().any(|r| r.contains(Point::new(100, 100))));
+    assert!(rects.iter().any(|r| r.contains(Point::new(175, 175))));
+}

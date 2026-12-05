@@ -1,0 +1,130 @@
+//! The application's view of `config.ini`: reference keys, our defaults.
+
+use std::path::{Path, PathBuf};
+
+use sp_core::keys::modifier;
+use sp_core::{KeyChord, Rgba};
+use sp_settings::Settings;
+use sp_snip::SnipConfig;
+
+pub struct Config {
+    pub settings: Settings,
+    /// Folder of the executable (portable install).
+    pub app_dir: PathBuf,
+}
+
+/// Global actions with their `Hotkey/<name>` keys and defaults.
+pub const HOTKEYS: &[(&str, &str, &[KeyChord])] = &[
+    ("snip", "Snip", &[KeyChord::new(0, 0x0100_0030)]),
+    ("snip_and_copy", "Snip and copy", &[KeyChord::new(modifier::CTRL, 0x0100_0030)]),
+    ("paste", "Paste", &[KeyChord::new(0, 0x0100_0032)]),
+    ("hide", "Hide/Show all images", &[KeyChord::new(modifier::SHIFT, 0x0100_0032)]),
+];
+
+impl Config {
+    /// `config.ini` next to the executable, or the `--config` path.
+    pub fn load(app_dir: &Path, override_path: Option<&str>) -> Config {
+        let path = match override_path {
+            Some(p) => app_dir.join(p),
+            None => app_dir.join("config.ini"),
+        };
+        let settings = Settings::load(&path).unwrap_or_else(|_| Settings::in_memory());
+        Config { settings, app_dir: app_dir.to_path_buf() }
+    }
+
+    pub fn history_dir(&self) -> PathBuf {
+        let custom = self.settings.string("history_dir", "");
+        let custom = if custom.is_empty() { self.settings.string("General/history_dir", "") } else { custom };
+        if !custom.is_empty() {
+            let p = self.app_dir.join(expand_env(&custom));
+            if p.is_dir() {
+                return p;
+            }
+        }
+        self.app_dir.join("history")
+    }
+
+    pub fn hotkeys(&self, name: &str) -> Vec<KeyChord> {
+        let default = HOTKEYS.iter().find(|h| h.0 == name).map(|h| h.2.to_vec()).unwrap_or_default();
+        self.settings.hotkeys(&format!("Hotkey/{name}")).unwrap_or(default)
+    }
+
+    pub fn hotkeys_enabled(&self) -> bool {
+        self.settings.bool("Hotkey/enable", true)
+    }
+
+    pub fn file_name_pattern(&self) -> String {
+        self.settings.string("Output/file_name_pattern", sp_settings::pattern::DEFAULT_FILE_NAME_PATTERN)
+    }
+
+    /// Full Quick Save path template (folder + name + extension).
+    pub fn quick_save_template(&self, desktop: &str) -> String {
+        let t = self.settings.string("Output/quick_save_path", "");
+        if !t.is_empty() {
+            return expand_env(&t);
+        }
+        format!("{}/{}.png", desktop.replace('\\', "/"), self.file_name_pattern())
+    }
+
+    pub fn auto_save_template(&self) -> Option<String> {
+        let t = self.settings.string("Output/auto_save_path", "");
+        (self.settings.bool("Output/auto_save", false) && !t.is_empty()).then(|| expand_env(&t))
+    }
+
+    pub fn image_quality(&self) -> i32 {
+        self.settings.int("Output/image_quality", -1) as i32
+    }
+
+    pub fn max_history(&self) -> usize {
+        self.settings.int("Snip/max_records", 20).clamp(0, 1000) as usize
+    }
+
+    pub fn snip_config(&self) -> SnipConfig {
+        let s = &self.settings;
+        let mut c = SnipConfig::default();
+        c.mask = s.color("Snip/mask_color", c.mask);
+        c.theme = s.color("Interface/theme_color", c.theme);
+        c.border_width = s.float("Snip/border_width", f64::from(c.border_width)) as f32;
+        c.detect_windows = s.bool("Snip/detect_windows", true);
+        c.detect_elements = s.bool("Snip/detect_ui_elements", false);
+        c.show_cursor = s.bool("Snip/capture_cursor", false) && !s.bool("Snip/never_capture_cursor", false);
+        c.aux_lines = s.bool("Snip/auto_cross_lines", false);
+        c.magnifier_grid = s.bool("Interface/show_magnifier_grid_lines", false);
+        c.copy_without_hash = s.bool("Interface/copy_without_sharp", false);
+        c.corner_radius = s.float("Snip/corner_radius", 0.0) as f32;
+        c.anchors_threshold = s.int("Snip/anchors_threshold", 0) as i32;
+        c
+    }
+
+    pub fn theme(&self) -> Rgba {
+        self.settings.color("Interface/theme_color", SnipConfig::default().theme)
+    }
+}
+
+/// `%NAME%` environment expansion (unknown names stay as written).
+pub fn expand_env(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        match after.find('%') {
+            Some(j) if j > 0 => match std::env::var(&after[..j]) {
+                Ok(v) => {
+                    out.push_str(&v);
+                    rest = &after[j + 1..];
+                }
+                Err(_) => {
+                    out.push('%');
+                    rest = after;
+                }
+            },
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}

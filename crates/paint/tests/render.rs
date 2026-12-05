@@ -182,3 +182,14 @@ fn hit_testing() {
     assert!(!sp_paint::hit::hit_test(&rotated, Pt::new(10.0, 50.0), 1.0));
 }
 
+
+#[test]
+fn items_round_trip_through_the_codec() {
+    let items = all_tools();
+    let back = sp_paint::codec::decode(&sp_paint::codec::encode(items.iter())).unwrap();
+    assert_eq!(back.len(), items.len());
+    for (a, b) in items.iter().zip(&back) {
+        // f32 → f64 → f32 is exact, so items compare equal.
+        assert_eq!(a, b);
+    }
+}
