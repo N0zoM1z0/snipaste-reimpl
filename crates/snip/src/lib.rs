@@ -5,11 +5,13 @@
 //! rectangles and performs the [`Effect`]s.
 
 pub mod detect;
+pub mod editor;
 pub mod input;
 pub mod snipper;
 pub mod toolbar;
 
 pub use detect::{Region, Regions};
+pub use editor::{Annotator, EditState, ToolStyle};
 pub use input::{Button, Input, Key, Mods};
 pub use snipper::{CursorShape, Effect, Monitor, OutputKind, SnipConfig, SnipSource, Snipper, TextRequest};
 pub use toolbar::{Action, Tool};

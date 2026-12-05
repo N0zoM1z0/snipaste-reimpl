@@ -50,9 +50,10 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 - [x] Image windows (layered, per-pixel alpha): zoom anchored at the cursor, opacity, rotate, flip, invert, grayscale, reset, thumbnail, shadow (theme-tinted when active), smoothing, stay on top, click-through, context menu.
 - [x] Clipboard → image: PNG, DIB/DIBV5, copied files, color values (color card), text and HTML (as text).
 - [x] Close and recover on paste, destroy, hide/show all, session restore.
-- [ ] Rich HTML rendering (`sp-text`), GIF/APNG playback, drag and drop, annotating pins, crop, multi-selection, magnetic attach, image groups and the group manager.
+- [x] Annotating image windows (Space / menu): the snipping window's editor (`sp_snip::editor::Annotator`) in image pixels, toolbar inside the same layered window, input mapped through zoom, flips and rotation; text through a shared native text box.
+- [ ] Rich HTML rendering (`sp-text`), GIF/APNG playback, drag and drop, crop, multi-selection, magnetic attach, image groups and the group manager.
 
-**Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins).
+**Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins, annotation with real mouse/keyboard messages and the text box).
 
 ## P4 — Shell and integration — core done
 

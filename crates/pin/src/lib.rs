@@ -1,15 +1,21 @@
 //! An image window ("pin") without a window: the pinned image and its
 //! annotations, view state (zoom, opacity, rotation, flips, color filters,
-//! thumbnail, shadow, background) and input handling. The platform shell
-//! shows [`Pin::frame`] in a layered window at [`Pin::pos`] and performs the
-//! returned [`PinEffect`]s.
+//! thumbnail, shadow, background), annotation mode and input handling. The
+//! platform shell shows [`Pin::frame`] in a layered window covering
+//! [`Pin::window_rect`] and performs the returned [`PinEffect`]s.
+//!
+//! In annotation mode (Space) the toolbar sits under the image inside the
+//! same window; input is mapped back through zoom, flips and rotation, and
+//! annotations are drawn in image pixels (they follow later zooming).
 
 use sp_core::{Point, Rect, Rgba};
 use sp_image::resample::{Filter, resize};
 use sp_image::{Image, Order};
 use sp_paint::text::TextShaper;
 use sp_paint::{RenderContext, Scene};
-use sp_snip::{Button, Input, Key, Mods};
+use sp_snip::editor::{Annotator, EditState};
+use sp_snip::toolbar::{self, Action, Bar, Prop};
+use sp_snip::{Button, CursorShape, Input, Key, Mods};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Background {
@@ -48,8 +54,10 @@ pub enum PinEffect {
     Print,
     ReplaceFromClipboard,
     Menu(Point),
-    /// Show the annotation toolbar for this pin.
-    Annotate,
+    /// Set the mouse cursor.
+    Cursor(CursorShape),
+    /// Open the text box at a window-local point.
+    EditText { at: Point, size: f32, color: Rgba },
 }
 
 pub struct Pin {
@@ -78,7 +86,14 @@ pub struct Pin {
     pub active: bool,
     /// Border highlighted (new windows flash a few times).
     pub flash: bool,
+    /// Annotation mode: the editor, its toolbar under the image.
+    pub annot: Option<Annotator>,
+    /// Work area of the window's monitor (where the toolbar fits).
+    pub screen: Rect,
+    /// Colors of the annotation property bar.
+    pub palette: Vec<Rgba>,
     prev_zoom: Option<f32>,
+    hover: Option<Action>,
 }
 
 pub const ZOOM_STEPS: [f32; 15] = [0.1, 0.15, 0.25, 0.333, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
@@ -107,7 +122,11 @@ impl Pin {
             theme: Rgba::rgb(30, 144, 255),
             active: false,
             flash: false,
+            annot: None,
+            screen: Rect::new(-100_000, -100_000, 200_000, 200_000),
+            palette: toolbar::DEFAULT_PALETTE.to_vec(),
             prev_zoom: None,
+            hover: None,
         }
     }
 
@@ -119,8 +138,20 @@ impl Pin {
 
     /// The content at 100 %: image + annotations, transformed and filtered.
     pub fn content(&self, shaper: &dyn TextShaper) -> Image {
+        self.content_with(self.scene.items().map(|(_, i)| i).collect(), shaper)
+    }
+
+    /// [`Pin::content`] with the annotation in progress.
+    fn shown_content(&self, shaper: &dyn TextShaper) -> Image {
+        match &self.annot {
+            Some(a) => self.content_with(a.visible_items(&self.scene), shaper),
+            None => self.content(shaper),
+        }
+    }
+
+    fn content_with(&self, items: Vec<&sp_paint::Item>, shaper: &dyn TextShaper) -> Image {
         let ctx = RenderContext { original: &self.image, shaper };
-        let mut img = if self.scene.is_empty() { self.image.clone() } else { sp_paint::render_all(self.scene.items().map(|(_, i)| i), &ctx) };
+        let mut img = if items.is_empty() { self.image.clone() } else { sp_paint::render_all(items, &ctx) };
         if self.flip_h {
             sp_image::transform::flip_horizontal(&mut img);
         }
@@ -153,17 +184,156 @@ impl Pin {
         (((w as f32 * self.zoom).round() as u32).max(1), ((h as f32 * self.zoom).round() as u32).max(1))
     }
 
-    /// Window rectangle in screen coordinates.
-    pub fn window_rect(&self) -> Rect {
+    /// The image with its shadow margin, in screen coordinates (at `pos`).
+    pub fn frame_rect(&self) -> Rect {
         let (w, h) = self.view_size();
         let m = self.margin();
         Rect::new(self.pos.x, self.pos.y, w as i32 + 2 * m, h as i32 + 2 * m)
     }
 
-    /// The window bitmap (premultiplied BGRA): shadow, background, content
-    /// and a 1 px frame. Opacity is applied by the window (constant alpha).
+    /// The displayed image in screen coordinates.
+    pub fn image_rect(&self) -> Rect {
+        let (w, h) = self.view_size();
+        let m = self.margin();
+        Rect::new(self.pos.x + m, self.pos.y + m, w as i32, h as i32)
+    }
+
+    /// The annotation toolbar and property bar (screen coordinates).
+    pub fn bars(&self) -> Option<(Bar<Action>, Option<Bar<Prop>>)> {
+        let a = self.annot.as_ref()?;
+        let tb = toolbar::layout_buttons(&toolbar::pin_buttons(), self.image_rect(), self.screen, self.scale);
+        let pb = a.tool().map(|t| {
+            let (sizes, colors, toggles) = a.prop_counts(t);
+            toolbar::layout_props(&tb, self.screen, self.scale, sizes, colors, toggles)
+        });
+        Some((tb, pb))
+    }
+
+    /// Window rectangle in screen coordinates: the frame, plus the
+    /// toolbars in annotation mode.
+    pub fn window_rect(&self) -> Rect {
+        let mut r = self.frame_rect();
+        if let Some((tb, pb)) = self.bars() {
+            r = r.union(tb.rect);
+            if let Some(pb) = pb {
+                r = r.union(pb.rect);
+            }
+        }
+        r
+    }
+
+    /// The window's constant alpha (the toolbar stays opaque while annotating).
+    pub fn window_alpha(&self) -> u8 {
+        if self.annot.is_some() { 255 } else { self.opacity }
+    }
+
+    /// The window was moved so its top-left is at `origin`.
+    pub fn move_window_to(&mut self, origin: Point) {
+        let w = self.window_rect();
+        self.pos = Point::new(self.pos.x + origin.x - w.x, self.pos.y + origin.y - w.y);
+    }
+
+    pub fn annotating(&self) -> bool {
+        self.annot.is_some()
+    }
+
+    /// Enters or leaves annotation mode.
+    pub fn set_annotating(&mut self, on: bool) {
+        if on == self.annot.is_some() {
+            return;
+        }
+        if on {
+            self.thumbnail = false;
+            self.annot = Some(Annotator::new(self.palette.clone(), self.theme));
+        } else {
+            if let Some(a) = self.annot.as_mut() {
+                // A pending line strip is kept.
+                a.set_tool(&mut self.scene, None);
+            }
+            self.annot = None;
+            self.hover = None;
+        }
+    }
+
+    /// Frame-local view point (relative to `pos`) → image pixel coordinates.
+    pub fn view_to_image(&self, p: sp_paint::Pt) -> sp_paint::Pt {
+        let (w, h) = self.view_size();
+        let m = self.margin() as f32;
+        let (u, v) = ((p.x - m) / w.max(1) as f32, (p.y - m) / h.max(1) as f32);
+        // Undo the rotation (clockwise quarter turns), then the flips.
+        let (mut x, mut y) = match self.rotation % 4 {
+            1 => (v, 1.0 - u),
+            2 => (1.0 - u, 1.0 - v),
+            3 => (1.0 - v, u),
+            _ => (u, v),
+        };
+        if self.flip_h {
+            x = 1.0 - x;
+        }
+        if self.flip_v {
+            y = 1.0 - y;
+        }
+        sp_paint::Pt::new(x * self.image.width() as f32, y * self.image.height() as f32)
+    }
+
+    /// Image pixel coordinates → frame-local view point.
+    pub fn image_to_view(&self, p: sp_paint::Pt) -> sp_paint::Pt {
+        let (mut x, mut y) = (p.x / self.image.width().max(1) as f32, p.y / self.image.height().max(1) as f32);
+        if self.flip_h {
+            x = 1.0 - x;
+        }
+        if self.flip_v {
+            y = 1.0 - y;
+        }
+        let (u, v) = match self.rotation % 4 {
+            1 => (1.0 - y, x),
+            2 => (1.0 - x, 1.0 - y),
+            3 => (y, 1.0 - x),
+            _ => (x, y),
+        };
+        let (w, h) = self.view_size();
+        let m = self.margin() as f32;
+        sp_paint::Pt::new(m + u * w as f32, m + v * h as f32)
+    }
+
+    /// The window bitmap (premultiplied BGRA, [`Pin::window_rect`] sized):
+    /// shadow, background, content, border and, while annotating, the
+    /// toolbars. The window applies [`Pin::window_alpha`].
     pub fn frame(&self, shaper: &dyn TextShaper) -> Image {
-        let content = self.content(shaper);
+        let body = self.frame_body(shaper);
+        let Some((tb, pb)) = self.bars() else { return body };
+        let win = self.window_rect();
+        let mut out = Image::new(win.width as u32, win.height as u32, Order::Bgra);
+        let mut body = body;
+        if self.opacity < 255 {
+            sp_image::transform::scale_alpha(&mut body, self.opacity);
+        }
+        out.paste(&body, self.pos.x - win.x, self.pos.y - win.y);
+        let a = self.annot.as_ref().unwrap();
+        let loc = |r: Rect| Rect::new(r.x - win.x, r.y - win.y, r.width, r.height);
+        let mut tbl = tb.clone();
+        tbl.rect = loc(tbl.rect);
+        tbl.items.iter_mut().for_each(|(_, r)| *r = loc(*r));
+        let (can_undo, can_redo) = (self.scene.can_undo(), self.scene.can_redo());
+        let enabled = move |a: Action| match a {
+            Action::Undo => can_undo,
+            Action::Redo => can_redo,
+            _ => true,
+        };
+        toolbar::draw_toolbar(&mut out, &tbl, a.tool(), self.hover, &enabled, self.theme);
+        if let (Some(pb), Some(t)) = (pb, a.tool()) {
+            let st = a.style(t);
+            let mut pbl = pb.clone();
+            pbl.rect = loc(pbl.rect);
+            pbl.items.iter_mut().for_each(|(_, r)| *r = loc(*r));
+            toolbar::draw_props(&mut out, &pbl, &st.sizes, st.size_index, &self.palette, Rgba::rgb(st.color.r, st.color.g, st.color.b), Action::Tool(t), self.theme);
+        }
+        out
+    }
+
+    /// The image part of the window: shadow, background, content and border.
+    fn frame_body(&self, shaper: &dyn TextShaper) -> Image {
+        let content = self.shown_content(shaper);
         let (w, h) = self.view_size();
         let filter = if (w, h) == (content.width(), content.height()) {
             Filter::Nearest
@@ -198,7 +368,7 @@ impl Pin {
         // theme color when active or flashing, a soft gray otherwise.
         let (edge, width) = if self.flash {
             (self.theme, (2.0 * self.scale).round().max(2.0) as i32)
-        } else if self.active {
+        } else if self.active || self.annot.is_some() {
             (self.theme, 1)
         } else {
             (Rgba::rgba(150, 150, 150, 170), 1)
@@ -207,6 +377,130 @@ impl Pin {
             frame_rect(&mut out, Rect::new(m - k, m - k, w as i32 + 2 * k, h as i32 + 2 * k), edge);
         }
         out
+    }
+
+    /// Input in annotation mode; `None` leaves it to the normal handling.
+    fn handle_annotation(&mut self, input: &Input) -> Option<Vec<PinEffect>> {
+        use PinEffect::*;
+        let win = self.window_rect();
+        let screen = |p: sp_paint::Pt| Point::new(p.x.floor() as i32 + win.x, p.y.floor() as i32 + win.y);
+        let image_pt = |pin: &Pin, p: sp_paint::Pt| pin.view_to_image(sp_paint::Pt::new(p.x + (win.x - pin.pos.x) as f32, p.y + (win.y - pin.pos.y) as f32));
+        let bars = self.bars();
+        let on_bars = |sp: Point| bars.as_ref().is_some_and(|(tb, pb)| tb.rect.contains(sp) || pb.as_ref().is_some_and(|pb| pb.rect.contains(sp)));
+        let canvas = Rect::new(0, 0, self.image.width() as i32, self.image.height() as i32);
+        let over_image = |pin: &Pin, sp: Point| pin.image_rect().contains(sp);
+        let zoom_scale = self.scale / self.zoom.max(0.01);
+        let a = self.annot.as_mut()?;
+        a.scale = zoom_scale;
+        let mut fx = Vec::new();
+        match *input {
+            Input::Down(p, Button::Left, _) => {
+                let sp = screen(p);
+                if let Some((tb, pb)) = &bars {
+                    if let Some(action) = tb.hit(sp.x, sp.y) {
+                        match action {
+                            Action::Save => fx.push(Save),
+                            Action::Done => {
+                                self.set_annotating(false);
+                                fx.push(Redraw);
+                            }
+                            other => {
+                                a.action(&mut self.scene, other);
+                                fx.push(Redraw);
+                            }
+                        }
+                        return Some(fx);
+                    }
+                    if let Some(prop) = pb.as_ref().and_then(|pb| pb.hit(sp.x, sp.y)) {
+                        a.prop(prop);
+                        return Some(vec![Redraw]);
+                    }
+                    if on_bars(sp) {
+                        return Some(fx);
+                    }
+                }
+                if a.tool().is_none() && a.state() == &EditState::Idle {
+                    return None; // drag the window
+                }
+                let ip = image_pt(self, p);
+                let a = self.annot.as_mut()?;
+                if let Some(req) = a.press(&mut self.scene, ip, canvas) {
+                    let v = self.image_to_view(req.at);
+                    let at = Point::new((v.x + (self.pos.x - win.x) as f32).round() as i32, (v.y + (self.pos.y - win.y) as f32).round() as i32);
+                    fx.push(EditText { at, size: req.font.size * self.zoom, color: req.color });
+                }
+                fx.push(Redraw);
+            }
+            Input::Move(p) => {
+                let sp = screen(p);
+                let hover = bars.as_ref().and_then(|(tb, _)| tb.hit(sp.x, sp.y));
+                if hover != self.hover {
+                    self.hover = hover;
+                    fx.push(Redraw);
+                }
+                let a = self.annot.as_ref()?;
+                let cursor = if on_bars(sp) {
+                    CursorShape::Arrow
+                } else if over_image(self, sp) || a.state() != &EditState::Idle {
+                    a.cursor().unwrap_or(CursorShape::Move)
+                } else {
+                    CursorShape::Move
+                };
+                fx.push(Cursor(cursor));
+                if !matches!(a.state(), EditState::Idle | EditState::Text { .. }) {
+                    let ip = image_pt(self, p);
+                    self.annot.as_mut()?.drag(ip);
+                    fx.push(Redraw);
+                }
+            }
+            Input::Up(p, Button::Left, _) => {
+                if matches!(a.state(), EditState::Idle | EditState::Text { .. }) {
+                    return Some(fx);
+                }
+                let ip = image_pt(self, p);
+                self.annot.as_mut()?.release(&mut self.scene, ip);
+                fx.push(Redraw);
+            }
+            Input::DoubleClick(_, Button::Left, _) => {
+                // Never closes the window while a tool is in use.
+                if !a.double_click(&mut self.scene) && a.tool().is_none() {
+                    return None;
+                }
+                fx.push(Redraw);
+            }
+            Input::Down(_, Button::Right, _) => {
+                if !a.right_click(&mut self.scene) {
+                    return None;
+                }
+                fx.push(Redraw);
+            }
+            Input::Wheel(_, d, _) => {
+                if !a.wheel(d) {
+                    return None;
+                }
+                fx.push(Redraw);
+            }
+            Input::KeyDown(k, m) => {
+                if a.key(&mut self.scene, k, m) {
+                    fx.push(Redraw);
+                } else if matches!(k, Key::Esc | Key::Space) && !m.shift {
+                    self.set_annotating(false);
+                    fx.push(Redraw);
+                } else {
+                    return None;
+                }
+            }
+            Input::TextCommitted(ref text) => {
+                a.commit_text(&mut self.scene, text.clone());
+                fx.push(Redraw);
+            }
+            Input::TextCancelled => {
+                a.cancel_text();
+                fx.push(Redraw);
+            }
+            _ => return None,
+        }
+        Some(fx)
     }
 
     fn zoom_to(&mut self, z: f32, anchor: Point) {
@@ -254,9 +548,25 @@ impl Pin {
     /// Handles input in window-local coordinates.
     pub fn handle(&mut self, input: Input) -> Vec<PinEffect> {
         use PinEffect::*;
+        if self.annot.is_some() {
+            if let Some(mut fx) = self.handle_annotation(&input) {
+                if fx.contains(&Redraw) && !fx.contains(&Moved) {
+                    fx.push(Moved);
+                }
+                return fx;
+            }
+        }
+        // Window-local → frame-local (they differ while the toolbar is shown).
+        let win = self.window_rect();
+        let (ox, oy) = ((win.x - self.pos.x) as f32, (win.y - self.pos.y) as f32);
+        if let Input::Down(p, Button::Right, _) = input {
+            // The menu opens at the window-local point.
+            return vec![Menu(ipt(p))];
+        }
+        let input = offset_input(input, ox, oy);
         let mut fx = Vec::new();
         let center = {
-            let r = self.window_rect();
+            let r = self.frame_rect();
             Point::new(r.width / 2, r.height / 2)
         };
         match input {
@@ -265,7 +575,6 @@ impl Pin {
                 self.reset(ipt(p));
                 fx.push(Redraw);
             }
-            Input::Down(p, Button::Right, _) => fx.push(Menu(ipt(p))),
             Input::DoubleClick(_, Button::Left, m) if m.shift => {
                 self.thumbnail = !self.thumbnail;
                 fx.push(Redraw);
@@ -325,7 +634,10 @@ impl Pin {
                 (Key::Char('s'), Mods { ctrl: true, .. }) => fx.push(Save),
                 (Key::Char('p'), Mods { ctrl: true, .. }) => fx.push(Print),
                 (Key::Char('v'), Mods { ctrl: true, .. }) => fx.push(ReplaceFromClipboard),
-                (Key::Space, _) => fx.push(Annotate),
+                (Key::Space, _) => {
+                    self.set_annotating(true);
+                    fx.push(Redraw);
+                }
                 (Key::Left | Key::Right | Key::Up | Key::Down, _) => {
                     let (dx, dy) = match k {
                         Key::Left => (-1, 0),
@@ -344,6 +656,18 @@ impl Pin {
             fx.push(Moved);
         }
         fx
+    }
+}
+
+fn offset_input(input: Input, dx: f32, dy: f32) -> Input {
+    let o = |p: sp_paint::Pt| sp_paint::Pt::new(p.x + dx, p.y + dy);
+    match input {
+        Input::Move(p) => Input::Move(o(p)),
+        Input::Down(p, b, m) => Input::Down(o(p), b, m),
+        Input::Up(p, b, m) => Input::Up(o(p), b, m),
+        Input::DoubleClick(p, b, m) => Input::DoubleClick(o(p), b, m),
+        Input::Wheel(p, d, m) => Input::Wheel(o(p), d, m),
+        other => other,
     }
 }
 
@@ -459,5 +783,123 @@ mod tests {
         flash.flash = true;
         let ff = flash.frame(&BoxShaper);
         assert_eq!(ff.pixel(m - 1, m + 10).r, flash.theme.r);
+    }
+
+    /// Window-local point of a screen point.
+    fn local(p: &Pin, sp: Point) -> Pt {
+        let w = p.window_rect();
+        Pt::new((sp.x - w.x) as f32 + 0.5, (sp.y - w.y) as f32 + 0.5)
+    }
+
+    fn click_button(p: &mut Pin, a: Action) -> Vec<PinEffect> {
+        let (tb, _) = p.bars().unwrap();
+        let r = tb.items.iter().find(|(x, _)| *x == a).unwrap().1;
+        let at = local(p, Point::new(r.x + r.width / 2, r.y + r.height / 2));
+        p.handle(Input::Down(at, Button::Left, Mods::NONE))
+    }
+
+    #[test]
+    fn view_and_image_points_round_trip() {
+        let mut p = pin();
+        p.zoom = 2.0;
+        for rot in 0..4 {
+            for (fh, fv) in [(false, false), (true, false), (false, true), (true, true)] {
+                p.rotation = rot;
+                p.flip_h = fh;
+                p.flip_v = fv;
+                for ip in [Pt::new(3.0, 4.0), Pt::new(37.5, 2.0), Pt::new(20.0, 19.0)] {
+                    let back = p.view_to_image(p.image_to_view(ip));
+                    assert!((back.x - ip.x).abs() < 1e-3 && (back.y - ip.y).abs() < 1e-3, "rot {rot} flips {fh},{fv}: {ip:?} -> {back:?}");
+                }
+            }
+        }
+        // The rendered content agrees: after a clockwise turn, image (0, 19)
+        // is shown at the top-left.
+        p.rotation = 1;
+        p.flip_h = false;
+        p.flip_v = false;
+        let m = p.margin() as f32;
+        let ip = p.view_to_image(Pt::new(m + 0.5, m + 0.5));
+        assert_eq!((ip.x.floor(), ip.y.floor()), (0.0, 19.0));
+    }
+
+    #[test]
+    fn annotating_draws_in_image_pixels() {
+        let mut p = pin();
+        p.screen = Rect::new(0, 0, 1920, 1080);
+        p.zoom = 2.0;
+        let plain = p.window_rect();
+        assert_eq!(p.handle(Input::KeyDown(Key::Space, Mods::NONE)), vec![PinEffect::Redraw, PinEffect::Moved]);
+        assert!(p.annotating());
+        // The toolbar is below the image, inside the window.
+        let (tb, pb) = p.bars().unwrap();
+        assert!(pb.is_none());
+        assert!(tb.rect.y > p.image_rect().bottom());
+        let win = p.window_rect();
+        assert_eq!(win, plain.union(tb.rect));
+        let f = p.frame(&BoxShaper);
+        assert_eq!((f.width() as i32, f.height() as i32), (win.width, win.height));
+        let ir = p.image_rect();
+        assert_eq!(f.pixel((ir.x - win.x) as u32, (ir.y - win.y) as u32), p.image.pixel(0, 0));
+
+        // Pick the rectangle tool and drag on the image: (10,4)..(30,14) in image pixels.
+        click_button(&mut p, Action::Tool(sp_snip::Tool::Shape));
+        assert_eq!(p.annot.as_ref().unwrap().tool(), Some(sp_snip::Tool::Shape));
+        assert!(p.bars().unwrap().1.is_some(), "the property bar appears");
+        let at = |p: &Pin, x: i32, y: i32| local(p, Point::new(ir.x + x * 2, ir.y + y * 2));
+        let (a, b) = (at(&p, 10, 4), at(&p, 30, 14));
+        p.handle(Input::Down(a, Button::Left, Mods::NONE));
+        p.handle(Input::Move(b));
+        assert_eq!(p.annot.as_ref().unwrap().visible_items(&p.scene).len(), 1);
+        p.handle(Input::Up(b, Button::Left, Mods::NONE));
+        assert_eq!(p.scene.len(), 1);
+        // Geometry in image pixels; pen width: 2 logical px at 200 % = 1 image px.
+        let sp_paint::ItemKind::Shape { pen, bounds: bx, .. } = &p.scene.items().next().unwrap().1.kind else { panic!() };
+        assert!((bx.x - 10.0).abs() < 0.5 && (bx.y - 4.0).abs() < 0.5 && (bx.w - 20.0).abs() < 0.5 && (bx.h - 10.0).abs() < 0.5, "{bx:?}");
+        assert_eq!(pen.width, 1.0);
+        // The annotation is part of the content (copy/save).
+        assert_ne!(p.content(&BoxShaper).pixel(10, 8), p.image.pixel(10, 8));
+
+        // A double click with a tool does not close; Esc puts the tool down,
+        // a second Esc leaves annotation mode, a third closes.
+        let dc = at(&p, 5, 5);
+        assert!(!p.handle(Input::DoubleClick(dc, Button::Left, Mods::NONE)).contains(&PinEffect::Close));
+        p.handle(Input::KeyDown(Key::Esc, Mods::NONE));
+        assert!(p.annotating() && p.annot.as_ref().unwrap().tool().is_none());
+        p.handle(Input::KeyDown(Key::Esc, Mods::NONE));
+        assert!(!p.annotating());
+        assert_eq!(p.window_rect(), plain);
+        assert_eq!(p.handle(Input::KeyDown(Key::Esc, Mods::NONE)), vec![PinEffect::Close]);
+    }
+
+    #[test]
+    fn annotation_text_and_window_moves() {
+        let mut p = pin();
+        p.screen = Rect::new(0, 0, 1920, 1080);
+        p.zoom = 2.0;
+        p.set_annotating(true);
+        click_button(&mut p, Action::Tool(sp_snip::Tool::Text));
+        let ir = p.image_rect();
+        let at = local(&p, Point::new(ir.x + 20, ir.y + 10));
+        let fx = p.handle(Input::Down(at, Button::Left, Mods::NONE));
+        let Some(PinEffect::EditText { at: box_at, size, .. }) = fx.iter().find(|e| matches!(e, PinEffect::EditText { .. })).cloned() else { panic!("{fx:?}") };
+        // The box opens where the click was, with the font at the shown size.
+        assert!((box_at.x - at.x as i32).abs() <= 1 && (box_at.y - at.y as i32).abs() <= 1, "{box_at:?} vs {at:?}");
+        assert_eq!(size, 16.0, "16 logical px on screen at any zoom");
+        p.handle(Input::TextCommitted("note".into()));
+        assert_eq!(p.scene.len(), 1);
+        // Done leaves annotation mode; the toolbar's Save asks the shell.
+        p.set_annotating(true);
+        assert_eq!(click_button(&mut p, Action::Save), vec![PinEffect::Save]);
+        click_button(&mut p, Action::Done);
+        assert!(!p.annotating());
+        // Moving the window (shell drag) keeps the image under it.
+        p.set_annotating(true);
+        let before = p.image_rect();
+        let w = p.window_rect();
+        p.move_window_to(Point::new(w.x + 7, w.y - 3));
+        assert_eq!(p.image_rect(), Rect::new(before.x + 7, before.y - 3, before.width, before.height));
+        // Clicking the image without a tool drags the window as usual.
+        assert_eq!(p.handle(Input::Down(local(&p, Point::new(p.image_rect().x + 3, p.image_rect().y + 3)), Button::Left, Mods::NONE)), vec![PinEffect::BeginDrag]);
     }
 }

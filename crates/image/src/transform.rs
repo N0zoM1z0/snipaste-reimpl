@@ -129,6 +129,17 @@ pub fn with_border(img: &Image, width: u32, color: Rgba) -> Image {
     out
 }
 
+/// Multiplies the opacity by `alpha / 255` (premultiplied: every channel scales).
+pub fn scale_alpha(img: &mut Image, alpha: u8) {
+    if alpha == 255 {
+        return;
+    }
+    let k = u16::from(alpha) + 1;
+    for v in img.data_mut() {
+        *v = ((u16::from(*v) * k) >> 8) as u8;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +195,16 @@ mod tests {
         assert_eq!((b.width(), b.height()), (8, 8));
         assert_eq!(b.pixel(0, 0), Rgba::rgb(255, 0, 0));
         assert_eq!(b.pixel(3, 3), Rgba::WHITE);
+    }
+
+    #[test]
+    fn scale_alpha_scales_premultiplied_pixels() {
+        let mut img = Image::filled(2, 1, Order::Bgra, Rgba::rgba(200, 100, 50, 255));
+        scale_alpha(&mut img, 128);
+        let px = img.pixel_raw(0, 0);
+        assert_eq!(px[3], 128);
+        assert!(px[0].abs_diff(25) <= 1 && px[2].abs_diff(100) <= 1, "{px:?}");
+        scale_alpha(&mut img, 255);
+        assert_eq!(img.pixel_raw(1, 0)[3], 128);
     }
 }

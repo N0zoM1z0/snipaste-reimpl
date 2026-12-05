@@ -7,10 +7,11 @@
 use sp_core::{ColorFormat, Point, Rect, Rgba};
 use sp_image::{Image, Order};
 use sp_paint::text::TextShaper;
-use sp_paint::{Area, Box2, Dash, EffectKind, Fill, FontSpec, Item, ItemId, ItemKind, LineEnd, Pen, Pt, RenderContext, Scene, Shape, TextStyle};
+use sp_paint::{Box2, FontSpec, Item, Pt, RenderContext, Scene};
 use tiny_skia as sk;
 
 use crate::detect::Regions;
+use crate::editor::{Annotator, DRAG_THRESHOLD, EditState, ToolStyle};
 use crate::input::{Button, Input, Key, Mods};
 use crate::toolbar::{self, Action, Bar, Prop, Tool, DEFAULT_PALETTE};
 
@@ -160,44 +161,6 @@ enum Phase {
     Selected,
     Moving { grab: Pt, orig: Rect },
     Resizing { handle: Handle, orig: Rect },
-    Drawing { start: Pt },
-    /// Line strip being built point by point.
-    Strip,
-    DraggingItem { id: ItemId, grab: Pt, orig: Item },
-    EditingText { at: Pt, replaces: Option<ItemId> },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ToolStyle {
-    pub sizes: [f32; 3],
-    pub size_index: usize,
-    pub width: f32,
-    pub color: Rgba,
-    /// Rect→ellipse, line→arrow, mosaic→blur, pencil smoothing, text outline.
-    pub variant: bool,
-    /// Filled shape / rectangle-area mode for marker, effect and eraser.
-    pub fill: bool,
-}
-
-impl ToolStyle {
-    fn new(sizes: [f32; 3], color: Rgba, variant: bool) -> Self {
-        Self { sizes, size_index: 0, width: sizes[0], color, variant, fill: false }
-    }
-}
-
-fn default_style(t: Tool) -> ToolStyle {
-    let red = Rgba::rgb(237, 28, 36);
-    match t {
-        Tool::Shape => ToolStyle::new([2.0, 4.0, 8.0], red, false),
-        Tool::Line => ToolStyle::new([2.0, 4.0, 8.0], red, true),
-        Tool::Pencil => ToolStyle::new([2.0, 4.0, 8.0], red, true),
-        Tool::Marker => ToolStyle::new([10.0, 16.0, 26.0], Rgba::rgba(255, 242, 0, 110), false),
-        Tool::Effect => ToolStyle::new([8.0, 14.0, 22.0], Rgba::BLACK, false),
-        Tool::Text => ToolStyle::new([16.0, 22.0, 30.0], red, false),
-        Tool::Eraser => ToolStyle::new([12.0, 24.0, 40.0], Rgba::BLACK, false),
-        Tool::Number => ToolStyle::new([10.0, 14.0, 20.0], red, false),
-        Tool::Magnify => ToolStyle::new([2.0, 3.0, 4.0], Rgba::rgb(30, 144, 255), false),
-    }
 }
 
 pub struct Snipper {
@@ -214,10 +177,7 @@ pub struct Snipper {
     element_mode: bool,
     element_level: u32,
     pub scene: Scene,
-    tool: Option<Tool>,
-    styles: Vec<(Tool, ToolStyle)>,
-    drawing: Option<Item>,
-    strip: Vec<Pt>,
+    pub editor: Annotator,
     toolbar_visible: bool,
     magnifier_forced: bool,
     /// Full-screen auxiliary lines (a single Alt press toggles them).
@@ -231,8 +191,6 @@ pub struct Snipper {
     /// Chrome drawn by the last render, to repaint what moves.
     shown: Vec<Rect>,
 }
-
-const DRAG_THRESHOLD: f32 = 3.0;
 
 impl Snipper {
     pub fn new(src: SnipSource, cfg: SnipConfig) -> Self {
@@ -248,10 +206,7 @@ impl Snipper {
             element_mode: cfg.detect_elements,
             element_level: 0,
             scene: Scene::new(),
-            tool: None,
-            styles: Tool::ALL.iter().map(|&t| (t, default_style(t))).collect(),
-            drawing: None,
-            strip: Vec::new(),
+            editor: Annotator::new(cfg.palette.clone(), cfg.theme),
             toolbar_visible: true,
             magnifier_forced: false,
             aux_on: cfg.aux_lines,
@@ -314,15 +269,11 @@ impl Snipper {
     }
 
     pub fn tool(&self) -> Option<Tool> {
-        self.tool
+        self.editor.tool()
     }
 
     pub fn style(&self, t: Tool) -> &ToolStyle {
-        &self.styles.iter().find(|(x, _)| *x == t).unwrap().1
-    }
-
-    fn style_mut(&mut self, t: Tool) -> &mut ToolStyle {
-        &mut self.styles.iter_mut().find(|(x, _)| *x == t).unwrap().1
+        self.editor.style(t)
     }
 
     /// Remembered areas of earlier snips (R / Shift+R).
@@ -374,15 +325,10 @@ impl Snipper {
     }
 
     fn propbar(&self, tb: &Bar<Action>) -> Option<Bar<Prop>> {
-        let t = self.tool?;
+        let t = self.editor.tool()?;
         let screen = self.monitor_at(Point::new(tb.rect.x, tb.rect.y)).rect;
-        let toggles = match t {
-            Tool::Shape | Tool::Marker | Tool::Effect | Tool::Eraser => 2,
-            Tool::Line | Tool::Pencil | Tool::Text => 1,
-            Tool::Number | Tool::Magnify => 0,
-        };
-        let colors = if matches!(t, Tool::Effect | Tool::Eraser) { 0 } else { self.cfg.palette.len() };
-        Some(toolbar::layout_props(tb, screen, self.scale(), 3, colors, toggles))
+        let (sizes, colors, toggles) = self.editor.prop_counts(t);
+        Some(toolbar::layout_props(tb, screen, self.scale(), sizes, colors, toggles))
     }
 
     fn magnifier_rect(&self) -> Option<Rect> {
@@ -407,8 +353,14 @@ impl Snipper {
 
     /// Key-binding tips for the current state.
     fn tips(&self) -> Vec<(&'static str, &'static str)> {
-        match (&self.phase, self.tool) {
-            (Phase::Detect | Phase::Pending { .. }, _) => vec![
+        if let Some(mut tips) = self.editor.tips() {
+            if self.editor.state() == &EditState::Idle {
+                tips.push(("Enter", "Copy"));
+            }
+            return tips;
+        }
+        match &self.phase {
+            Phase::Detect | Phase::Pending { .. } => vec![
                 ("Drag", "Select an area"),
                 ("Click", "Snip the highlighted window"),
                 ("Tab / Wheel", "Windows ↔ UI elements"),
@@ -418,26 +370,7 @@ impl Snipper {
                 ("Alt", "Auxiliary lines"),
                 ("Esc", "Quit"),
             ],
-            (Phase::Selecting { .. }, _) => vec![("Shift", "Square"), ("Alt", "Auxiliary lines"), ("Right-click", "Cancel")],
-            (Phase::Strip, _) => vec![("Click", "Add a point"), ("Right-click / Enter", "Finish the line"), ("Esc", "Finish the line")],
-            (Phase::EditingText { .. }, _) => vec![("Esc / click outside", "Finish the text")],
-            (_, Some(t)) => {
-                let variant = match t {
-                    Tool::Shape => "Rectangle ↔ ellipse",
-                    Tool::Line => "Line ↔ arrow",
-                    Tool::Effect => "Mosaic ↔ blur",
-                    Tool::Pencil => "Smoothing on/off",
-                    _ => "Variant",
-                };
-                vec![
-                    ("Wheel / 1 2", "Pen width"),
-                    ("Tab", variant),
-                    ("Ctrl+Z / Ctrl+Y", "Undo / redo"),
-                    ("Delete", "Remove the dragged shape"),
-                    ("Right-click / Esc", "Done with the tool"),
-                    ("Enter", "Copy"),
-                ]
-            }
+            Phase::Selecting { .. } => vec![("Shift", "Square"), ("Alt", "Auxiliary lines"), ("Right-click", "Cancel")],
             _ => vec![
                 ("Enter / Double-click", "Copy"),
                 ("Ctrl+S / Ctrl+Shift+S", "Save / quick save"),
@@ -533,7 +466,7 @@ impl Snipper {
         v.extend(self.magnifier_rect().map(|r| r.inflate(2)));
         v.extend(self.aux_lines().into_iter().map(|(r, _)| r.inflate(1)));
         v.extend(self.tips_layout().map(|(r, ..)| r.inflate(1)));
-        if let Some(it) = &self.drawing {
+        if let Some(it) = self.editor.drawing() {
             v.push(to_rect(it.bounds()).inflate(2));
         }
         v
@@ -553,6 +486,7 @@ impl Snipper {
 
     /// Handles one input event.
     pub fn handle(&mut self, input: Input) -> Vec<Effect> {
+        self.editor.scale = self.scale();
         let before = self.chrome_rects();
         let scene_before = self.scene.len();
         let mut fx = Vec::new();
@@ -574,12 +508,8 @@ impl Snipper {
                     self.shift_held = false;
                 }
             }
-            Input::TextCommitted(text) => self.commit_text(text),
-            Input::TextCancelled => {
-                if let Phase::EditingText { .. } = self.phase {
-                    self.phase = Phase::Selected;
-                }
-            }
+            Input::TextCommitted(text) => self.editor.commit_text(&mut self.scene, text),
+            Input::TextCancelled => self.editor.cancel_text(),
         }
         let mut damage = self.damage(before);
         if self.scene.len() != scene_before || matches!(fx.last(), Some(Effect::Redraw(_))) {
@@ -618,22 +548,8 @@ impl Snipper {
             Phase::Resizing { handle, orig } => {
                 self.selection = Some(resize(orig, handle, ip).intersect(self.bounds()).unwrap_or(orig));
             }
-            Phase::Drawing { start } => self.update_drawing(start, p),
-            Phase::DraggingItem { id, grab, orig } => {
-                let mut it = orig.clone();
-                it.translate(p.x - grab.x, p.y - grab.y);
-                self.drawing = Some(it);
-                let _ = id;
-            }
-            Phase::Strip => {
-                if let Some(last) = self.strip.last().copied() {
-                    let mut pts = self.strip.clone();
-                    pts.push(p);
-                    let _ = last;
-                    self.drawing = Some(self.line_item(pts));
-                }
-            }
-            Phase::Selected | Phase::EditingText { .. } => {
+            Phase::Selected => {
+                self.editor.drag(p);
                 fx.push(Effect::Cursor(self.cursor_at(p)));
             }
         }
@@ -693,7 +609,7 @@ impl Snipper {
                 return CursorShape::Arrow;
             }
         }
-        if self.tool.is_none() {
+        if self.editor.tool().is_none() {
             if let Some(h) = self.handle_at(p) {
                 return match h {
                     Handle::N | Handle::S => CursorShape::SizeNS,
@@ -705,10 +621,8 @@ impl Snipper {
             if self.selection.is_some_and(|s| s.contains(ipt(p))) {
                 return CursorShape::Move;
             }
-        } else if self.tool == Some(Tool::Text) {
-            return CursorShape::IBeam;
         }
-        CursorShape::Cross
+        self.editor.cursor().unwrap_or(CursorShape::Cross)
     }
 
     fn on_down(&mut self, p: Pt, b: Button, m: Mods, fx: &mut Vec<Effect>) {
@@ -719,12 +633,7 @@ impl Snipper {
         match b {
             Button::Right => {
                 match self.phase {
-                    Phase::Strip => self.finish_strip(),
-                    Phase::Drawing { .. } => {}
-                    _ if self.tool.is_some() => {
-                        self.tool = None;
-                        self.drawing = None;
-                    }
+                    _ if self.editor.right_click(&mut self.scene) => {}
                     _ if self.selection.is_some() && self.scene.is_empty() => {
                         self.selection = None;
                         self.phase = Phase::Detect;
@@ -751,7 +660,7 @@ impl Snipper {
             }
             if let Some(pb) = self.propbar(&tb) {
                 if let Some(prop) = pb.hit(ip.x, ip.y) {
-                    self.on_prop(prop);
+                    self.editor.prop(prop);
                     return;
                 }
                 if pb.rect.contains(ip) {
@@ -764,44 +673,11 @@ impl Snipper {
         }
         match self.phase.clone() {
             Phase::Detect => self.phase = Phase::Pending { start: p },
-            Phase::Strip => {
-                self.strip.push(p);
-                self.drawing = Some(self.line_item(self.strip.clone()));
-            }
-            Phase::Selected | Phase::EditingText { .. } => {
-                if let Some(t) = self.tool {
-                    let inside = self.selection.is_some_and(|s| s.contains(ip));
-                    if !inside {
-                        return;
-                    }
-                    if let Some(id) = self.scene.item_at(p, 3.0).filter(|_| t != Tool::Text && t != Tool::Number) {
-                        let orig = self.scene.get(id).cloned().unwrap();
-                        self.phase = Phase::DraggingItem { id, grab: p, orig };
-                        return;
-                    }
-                    match t {
-                        Tool::Text => {
-                            let st = self.style(Tool::Text).clone();
-                            let font = FontSpec { size: st.width * self.scale(), ..Default::default() };
-                            self.phase = Phase::EditingText { at: p, replaces: None };
-                            fx.push(Effect::EditText(TextRequest { at: p, font, color: st.color, text: String::new() }));
-                        }
-                        Tool::Number => {
-                            let st = self.style(Tool::Number).clone();
-                            let value = self.scene.next_number(0, 1);
-                            self.scene.add(Item::new(ItemKind::Number {
-                                center: p,
-                                radius: st.width * self.scale(),
-                                value,
-                                group: 0,
-                                color: st.color,
-                                text_color: Rgba::WHITE,
-                            }));
-                        }
-                        _ => {
-                            self.phase = Phase::Drawing { start: p };
-                            self.update_drawing(p, p);
-                        }
+            Phase::Selected => {
+                if self.editor.tool().is_some() || self.editor.state() != &EditState::Idle {
+                    let area = self.selection.unwrap_or_default();
+                    if let Some(req) = self.editor.press(&mut self.scene, p, area) {
+                        fx.push(Effect::EditText(req));
                     }
                     return;
                 }
@@ -841,27 +717,7 @@ impl Snipper {
                 self.phase = Phase::Selected;
                 self.record_area();
             }
-            Phase::Drawing { start } => {
-                let item = self.drawing.take();
-                self.phase = Phase::Selected;
-                if self.tool == Some(Tool::Line) && start.dist(p) < DRAG_THRESHOLD {
-                    // A click starts a line strip.
-                    self.strip = vec![start];
-                    self.phase = Phase::Strip;
-                    return;
-                }
-                if let Some(item) = item {
-                    if meaningful(&item) {
-                        self.scene.add(item);
-                    }
-                }
-            }
-            Phase::DraggingItem { id, .. } => {
-                if let Some(item) = self.drawing.take() {
-                    self.scene.modify(id, item);
-                }
-                self.phase = Phase::Selected;
-            }
+            Phase::Selected => self.editor.release(&mut self.scene, p),
             _ => {}
         }
     }
@@ -870,20 +726,17 @@ impl Snipper {
         if b != Button::Left {
             return;
         }
-        if self.phase == Phase::Strip {
-            self.finish_strip();
+        if self.editor.double_click(&mut self.scene) {
             return;
         }
         let on_toolbar = self.toolbar().is_some_and(|tb| tb.rect.contains(ipt(p)));
-        if self.tool.is_none() && !on_toolbar && self.selection.is_some_and(|s| s.contains(ipt(p))) {
+        if self.editor.tool().is_none() && !on_toolbar && self.selection.is_some_and(|s| s.contains(ipt(p))) {
             fx.push(Effect::Finish { kind: self.cfg.double_click_action, with_shadow: m.ctrl });
         }
     }
 
     fn on_wheel(&mut self, _p: Pt, d: f32, _m: Mods, _fx: &mut Vec<Effect>) {
-        if let Some(t) = self.tool {
-            let st = self.style_mut(t);
-            st.width = (st.width + d.signum()).clamp(1.0, 200.0);
+        if self.editor.wheel(d) {
             return;
         }
         if self.selection.is_none() {
@@ -900,48 +753,18 @@ impl Snipper {
     }
 
     fn on_action(&mut self, a: Action, m: Mods, fx: &mut Vec<Effect>) {
+        if self.editor.action(&mut self.scene, a) {
+            self.phase = Phase::Selected;
+            return;
+        }
         match a {
-            Action::Tool(t) => {
-                if self.tool == Some(t) {
-                    // Clicking the active tool switches its variant (rect/ellipse, line/arrow, …).
-                    let st = self.style_mut(t);
-                    st.variant = !st.variant;
-                } else {
-                    self.tool = Some(t);
-                }
-                self.phase = Phase::Selected;
-            }
-            Action::Undo => {
-                self.scene.undo();
-            }
-            Action::Redo => {
-                self.scene.redo();
-            }
+            Action::Tool(_) | Action::Undo | Action::Redo | Action::Done => {}
             Action::Ocr => fx.push(Effect::Finish { kind: OutputKind::Ocr, with_shadow: false }),
             Action::Barcode => fx.push(Effect::Finish { kind: OutputKind::Barcode, with_shadow: false }),
             Action::Close => fx.push(Effect::Abort),
             Action::Pin => fx.push(Effect::Finish { kind: OutputKind::Pin, with_shadow: m.ctrl }),
             Action::Save => fx.push(Effect::Finish { kind: if m.shift { OutputKind::QuickSave } else { OutputKind::Save }, with_shadow: m.ctrl }),
             Action::Copy => fx.push(Effect::Finish { kind: OutputKind::Copy, with_shadow: m.ctrl }),
-        }
-    }
-
-    fn on_prop(&mut self, prop: Prop) {
-        let Some(t) = self.tool else { return };
-        let palette = self.cfg.palette.clone();
-        let st = self.style_mut(t);
-        match prop {
-            Prop::Size(i) => {
-                st.size_index = i;
-                st.width = st.sizes[i];
-            }
-            Prop::Color(i) => {
-                let c = palette[i];
-                // Keep the highlighter translucent.
-                st.color = if t == Tool::Marker { Rgba::rgba(c.r, c.g, c.b, st.color.a) } else { c };
-            }
-            Prop::Variant => st.variant = !st.variant,
-            Prop::Fill => st.fill = !st.fill,
         }
     }
 
@@ -953,23 +776,12 @@ impl Snipper {
         if k == Key::Shift {
             self.shift_held = true;
         }
+        if self.editor.key(&mut self.scene, k, m) {
+            return;
+        }
         match (k, m.ctrl, m.shift) {
-            (Key::Esc, ..) => {
-                if self.phase == Phase::Strip {
-                    self.finish_strip();
-                } else if self.tool.is_some() {
-                    self.tool = None;
-                } else {
-                    fx.push(Effect::Abort);
-                }
-            }
-            (Key::Enter, ..) if sel.is_some() => {
-                if self.phase == Phase::Strip {
-                    self.finish_strip();
-                } else {
-                    fx.push(Effect::Finish { kind: self.cfg.enter_action, with_shadow: m.ctrl });
-                }
-            }
+            (Key::Esc, ..) => fx.push(Effect::Abort),
+            (Key::Enter, ..) if sel.is_some() => fx.push(Effect::Finish { kind: self.cfg.enter_action, with_shadow: m.ctrl }),
             (Key::Char('c'), true, false) | (Key::Insert, true, _) if sel.is_some() => {
                 fx.push(Effect::Finish { kind: if m.alt { OutputKind::CopyAsFile } else { OutputKind::Copy }, with_shadow: false })
             }
@@ -978,12 +790,6 @@ impl Snipper {
             }
             (Key::Char('t'), true, _) if sel.is_some() => fx.push(Effect::Finish { kind: OutputKind::Pin, with_shadow: false }),
             (Key::Char('p'), true, _) if sel.is_some() => fx.push(Effect::Finish { kind: OutputKind::Print, with_shadow: false }),
-            (Key::Char('z'), true, false) => {
-                self.scene.undo();
-            }
-            (Key::Char('y'), true, _) | (Key::Char('z'), true, true) => {
-                self.scene.redo();
-            }
             (Key::Char('a'), true, _) => {
                 let screen = self.monitor_at(ipt(self.pointer)).rect;
                 let next = if sel == Some(screen) { self.bounds() } else { screen };
@@ -994,7 +800,7 @@ impl Snipper {
                 let i = c as usize - '1' as usize;
                 if let Some(&t) = Tool::ALL.get(i) {
                     if sel.is_some() {
-                        self.tool = Some(t);
+                        self.editor.set_tool(&mut self.scene, Some(t));
                     }
                 }
             }
@@ -1031,10 +837,7 @@ impl Snipper {
                 fx.push(Effect::MoveCursor(dx, dy));
             }
             (Key::Tab, false, _) => {
-                if let Some(t) = self.tool {
-                    let st = self.style_mut(t);
-                    st.variant = !st.variant;
-                } else if sel.is_none() {
+                if sel.is_none() {
                     self.element_mode = !self.element_mode;
                     self.element_level = 0;
                     self.hover = self.detect_at(ipt(self.pointer));
@@ -1075,23 +878,13 @@ impl Snipper {
             (Key::Char(','), false, _) => fx.push(Effect::History(-1)),
             (Key::Char('.'), false, _) => fx.push(Effect::History(1)),
             (Key::F(5), ..) => fx.push(Effect::Refresh),
-            (Key::Char('1' | '['), false, _) if self.tool.is_some() => {
-                let st = self.style_mut(self.tool.unwrap());
-                st.width = (st.width - 1.0).max(1.0);
-            }
-            (Key::Char('2' | ']'), false, _) if self.tool.is_some() => {
-                let st = self.style_mut(self.tool.unwrap());
-                st.width = (st.width + 1.0).min(200.0);
-            }
-            (Key::Char('t'), false, false) if sel.is_some() => self.tool = Some(Tool::Text),
-            (Key::Char('b'), false, false) if sel.is_some() => self.tool = Some(Tool::Pencil),
-            (Key::Char('e'), false, false) if sel.is_some() => self.tool = Some(Tool::Eraser),
-            (Key::Delete | Key::Backspace, ..) => {
-                if let Phase::DraggingItem { id, .. } = self.phase {
-                    self.scene.delete(&[id]);
-                    self.phase = Phase::Selected;
-                    self.drawing = None;
-                }
+            (Key::Char(c @ ('t' | 'b' | 'e')), false, false) if sel.is_some() => {
+                let t = match c {
+                    't' => Tool::Text,
+                    'b' => Tool::Pencil,
+                    _ => Tool::Eraser,
+                };
+                self.editor.set_tool(&mut self.scene, Some(t));
             }
             _ => {}
         }
@@ -1110,108 +903,6 @@ impl Snipper {
             return Rgba::BLACK;
         }
         self.shown().pixel(p.x as u32, p.y as u32)
-    }
-
-    fn line_item(&self, points: Vec<Pt>) -> Item {
-        let st = self.style(Tool::Line);
-        Item::new(ItemKind::Line {
-            points,
-            pen: Pen { color: st.color, width: st.width * self.scale(), dash: Dash::Solid },
-            start: LineEnd::None,
-            end: if st.variant { LineEnd::Arrow } else { LineEnd::None },
-        })
-    }
-
-    fn finish_strip(&mut self) {
-        let item = self.drawing.take();
-        if self.strip.len() >= 2 {
-            let pts = self.strip.clone();
-            self.scene.add(self.line_item(pts));
-        } else if let Some(item) = item.filter(meaningful) {
-            self.scene.add(item);
-        }
-        self.strip.clear();
-        self.phase = Phase::Selected;
-    }
-
-    fn update_drawing(&mut self, start: Pt, p: Pt) {
-        let Some(t) = self.tool else { return };
-        let st = self.style(t).clone();
-        let scale = self.scale();
-        let w = st.width * scale;
-        let bx = Box2::from_corners(start, p);
-        let grow_points = |prev: Option<&Item>| -> Vec<Pt> {
-            let mut pts = match prev.map(|i| &i.kind) {
-                Some(ItemKind::Pencil { points, .. }) => points.clone(),
-                Some(ItemKind::Marker { area: Area::Brush { points, .. }, .. })
-                | Some(ItemKind::Effect { area: Area::Brush { points, .. }, .. })
-                | Some(ItemKind::Eraser { area: Area::Brush { points, .. } }) => points.clone(),
-                _ => vec![start],
-            };
-            if pts.last().is_none_or(|l| l.dist(p) >= 0.5) {
-                pts.push(p);
-            }
-            pts
-        };
-        let area = |prev: Option<&Item>, width: f32| {
-            if st.fill {
-                Area::Shape { shape: if t == Tool::Marker || !st.variant { Shape::Rect } else { Shape::Ellipse }, bounds: bx }
-            } else {
-                Area::Brush { points: grow_points(prev), width }
-            }
-        };
-        let prev = self.drawing.take();
-        let kind = match t {
-            Tool::Shape => ItemKind::Shape {
-                shape: if st.variant { Shape::Ellipse } else { Shape::Rect },
-                bounds: bx,
-                pen: Pen { color: st.color, width: w, dash: Dash::Solid },
-                fill: if st.fill { Fill::Filled } else { Fill::Outline },
-                fill_color: st.color,
-                corner_radius: 0.0,
-            },
-            Tool::Line => return self.drawing = Some(self.line_item(vec![start, p])),
-            Tool::Pencil => ItemKind::Pencil { points: grow_points(prev.as_ref()), pen: Pen { color: st.color, width: w, dash: Dash::Solid }, smooth: st.variant },
-            Tool::Marker => ItemKind::Marker { area: area(prev.as_ref(), w), color: st.color },
-            Tool::Effect => ItemKind::Effect {
-                area: area(prev.as_ref(), w * 2.5),
-                effect: if st.variant { EffectKind::Blur { radius: st.width * scale } } else { EffectKind::Mosaic { tile: (st.width * scale).round().max(2.0) as u32 } },
-            },
-            Tool::Eraser => ItemKind::Eraser { area: area(prev.as_ref(), w) },
-            Tool::Magnify => {
-                let target = Box2::new(bx.x + bx.w + 10.0 * scale, bx.y, bx.w * 2.0, bx.h * 2.0);
-                ItemKind::Magnify { source: bx, target, pen: Pen { color: self.cfg.theme, width: w, dash: Dash::Solid } }
-            }
-            Tool::Text | Tool::Number => return,
-        };
-        self.drawing = Some(Item::new(kind));
-    }
-
-    fn commit_text(&mut self, text: String) {
-        if let Phase::EditingText { at, replaces } = self.phase.clone() {
-            self.phase = Phase::Selected;
-            if text.trim().is_empty() {
-                if let Some(id) = replaces {
-                    self.scene.delete(&[id]);
-                }
-                return;
-            }
-            let st = self.style(Tool::Text).clone();
-            let style = TextStyle {
-                font: FontSpec { size: st.width * self.scale(), ..Default::default() },
-                color: st.color,
-                outline: st.variant.then_some((Rgba::WHITE, 2.0)),
-                background: None,
-                shadow: false,
-            };
-            let item = Item::new(ItemKind::Text { text, origin: at, style });
-            match replaces {
-                Some(id) => self.scene.modify(id, item),
-                None => {
-                    self.scene.add(item);
-                }
-            }
-        }
     }
 
     /// The result of the snip: original plus annotations, cut to the selection.
@@ -1246,12 +937,7 @@ impl Snipper {
         // 2. Annotations inside the selection.
         if let Some(sel) = self.selection {
             if let Some(area) = sel.intersect(clip) {
-                let mut items: Vec<&Item> = self.scene.items().map(|(_, i)| i).collect();
-                if let Phase::DraggingItem { id, .. } = &self.phase {
-                    let dragged = self.scene.get(*id);
-                    items.retain(|i| Some(*i) != dragged);
-                }
-                items.extend(self.drawing.iter());
+                let items = self.editor.visible_items(&self.scene);
                 if !items.is_empty() {
                     let ctx = RenderContext { original: self.shown(), shaper };
                     sp_paint::render(items, &ctx, target, area);
@@ -1290,7 +976,7 @@ impl Snipper {
             let bw = (self.cfg.border_width * scale).max(1.0);
             let a = (5.0 * scale).round();
             let margin = (bw + a).ceil() as i32 + 1;
-            let show_anchors = self.selection.is_some() && self.tool.is_none() && h.width.min(h.height) >= self.cfg.anchors_threshold;
+            let show_anchors = self.selection.is_some() && self.editor.tool().is_none() && h.width.min(h.height) >= self.cfg.anchors_threshold;
             layer(h.inflate(margin), &mut |img, ts| {
                 toolbar::with_canvas(img, |pm| {
                     let r = sk::Rect::from_xywh(h.x as f32 - bw / 2.0, h.y as f32 - bw / 2.0, h.width as f32 + bw, h.height as f32 + bw);
@@ -1331,9 +1017,9 @@ impl Snipper {
                 let loc = |r: Rect| Rect::new(r.x - rect.x, r.y - rect.y, r.width, r.height);
                 tbl.rect = loc(tbl.rect);
                 tbl.items.iter_mut().for_each(|(_, r)| *r = loc(*r));
-                toolbar::draw_toolbar(img, &tbl, self.tool, hover, &enabled, theme);
+                toolbar::draw_toolbar(img, &tbl, self.editor.tool(), hover, &enabled, theme);
             });
-            if let (Some(pb), Some(t)) = (self.propbar(&tb), self.tool) {
+            if let (Some(pb), Some(t)) = (self.propbar(&tb), self.editor.tool()) {
                 let st = self.style(t);
                 let rect = pb.rect.inflate(1);
                 layer(rect, &mut |img, _| {
@@ -1469,16 +1155,6 @@ fn grow(s: Rect, dx: i32, dy: i32, by: i32) -> Rect {
         (0, -1) => Rect::new(s.x, s.y - 1, s.width, s.height + 1),
         (0, 1) => Rect::new(s.x, s.y, s.width, s.height + 1),
         _ => s,
-    }
-}
-
-fn meaningful(item: &Item) -> bool {
-    let b = item.local_bounds();
-    match &item.kind {
-        ItemKind::Shape { bounds, .. } => bounds.w >= 2.0 && bounds.h >= 2.0,
-        ItemKind::Line { points, .. } => points.len() >= 2 && points[0].dist(*points.last().unwrap()) >= 2.0,
-        ItemKind::Magnify { source, .. } => source.w >= 4.0 && source.h >= 4.0,
-        _ => b.w > 0.0 && b.h > 0.0,
     }
 }
 

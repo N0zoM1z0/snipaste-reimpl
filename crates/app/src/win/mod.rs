@@ -9,3 +9,4 @@ pub mod output;
 pub mod pins;
 pub mod prefs;
 pub mod run;
+pub mod textbox;

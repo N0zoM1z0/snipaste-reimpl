@@ -36,6 +36,8 @@ pub enum Action {
     Pin,
     Save,
     Copy,
+    /// Leave annotation mode (image windows).
+    Done,
 }
 
 /// A property-bar control.
@@ -70,15 +72,26 @@ pub fn buttons() -> Vec<Option<Action>> {
     v
 }
 
+/// An image window's annotation toolbar: tools, undo/redo, save, done.
+pub fn pin_buttons() -> Vec<Option<Action>> {
+    let mut v: Vec<Option<Action>> = Tool::ALL.iter().map(|&t| Some(Action::Tool(t))).collect();
+    v.extend([None, Some(Action::Undo), Some(Action::Redo), None, Some(Action::Save), Some(Action::Done)]);
+    v
+}
+
 /// Places the toolbar under the selection (right-aligned), above it when
 /// there is no room below, or inside its bottom edge otherwise. `screen` is
 /// the monitor the selection is on.
 pub fn layout_toolbar(selection: Rect, screen: Rect, scale: f32) -> Bar<Action> {
+    layout_buttons(&buttons(), selection, screen, scale)
+}
+
+/// [`layout_toolbar`] with a given button row (`None` = separator).
+pub fn layout_buttons(btns: &[Option<Action>], selection: Rect, screen: Rect, scale: f32) -> Bar<Action> {
     let b = (30.0 * scale).round() as i32;
     let sep = (8.0 * scale).round() as i32;
     let pad = (3.0 * scale).round() as i32;
     let gap = (6.0 * scale).round() as i32;
-    let btns = buttons();
     let width: i32 = btns.iter().map(|x| if x.is_some() { b } else { sep }).sum::<i32>() + 2 * pad;
     let height = b + 2 * pad;
     let x = (selection.right() - width).clamp(screen.x, (screen.right() - width).max(screen.x));
@@ -91,7 +104,7 @@ pub fn layout_toolbar(selection: Rect, screen: Rect, scale: f32) -> Bar<Action> 
     };
     let mut items = Vec::new();
     let mut cx = x + pad;
-    for btn in btns {
+    for &btn in btns {
         match btn {
             Some(a) => {
                 items.push((a, Rect::new(cx, y + pad, b, b)));
@@ -283,7 +296,7 @@ pub fn draw_icon(pm: &mut sk::PixmapMut<'_>, action: Action, r: Rect, ink: Rgba,
             line(&mut pb, &[(0.28, 0.08), (0.28, 0.35), (0.65, 0.35), (0.65, 0.08)]);
             line(&mut pb, &[(0.25, 0.92), (0.25, 0.6), (0.75, 0.6), (0.75, 0.92)]);
         }
-        Action::Copy => {
+        Action::Copy | Action::Done => {
             line(&mut pb, &[(0.08, 0.55), (0.38, 0.85), (0.92, 0.2)]);
         }
     }
@@ -292,7 +305,7 @@ pub fn draw_icon(pm: &mut sk::PixmapMut<'_>, action: Action, r: Rect, ink: Rgba,
     }
     if let Some(path) = pb.finish() {
         let w = (s / 12.0).max(1.2);
-        let ink = if action == Action::Copy { accent } else { ink };
+        let ink = if matches!(action, Action::Copy | Action::Done) { accent } else { ink };
         pm.stroke_path(&path, &paint(ink), &stroke(w), sk::Transform::identity(), None);
     }
 }

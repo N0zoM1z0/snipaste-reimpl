@@ -12,16 +12,12 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use sp_cli::{Command, SnipArea, SnipArgs};
-use sp_core::{Point, Rect, Rgba};
+use sp_core::{Point, Rect};
 use sp_image::{Image, Order};
 use sp_snip::{CursorShape, Effect, Input, Mods, OutputKind, SnipSource, Snipper};
 use sp_win::text::GdiShaper;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateFontW, CreateSolidBrush, DIB_RGB_COLORS, EndPaint, HDC, InvalidateRect,
-    PAINTSTRUCT, SetBkColor, SetDIBitsToDevice, SetTextColor, UpdateWindow, ANTIALIASED_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, FW_NORMAL, OUT_TT_PRECIS,
-};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, SetDIBitsToDevice, UpdateWindow};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey};
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW};
@@ -33,7 +29,6 @@ use crate::win::{keys, output};
 
 pub const WM_APP_CMD: u32 = WM_APP + 1;
 pub const WM_TRAY: u32 = WM_APP + 2;
-const EDIT_ID: usize = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Global {
@@ -53,7 +48,6 @@ pub struct SnipSession {
     pub output: Option<sp_cli::Outputs>,
     /// Title of the window active before snipping (file-name patterns).
     pub title: String,
-    pub edit: HWND,
     pub started: Instant,
 }
 
@@ -376,7 +370,6 @@ pub fn open_session(src: SnipSource, vs: Rect, args: SnipArgs, title: String, st
         cursor: CursorShape::Cross,
         output: args.output.clone(),
         title,
-        edit: HWND::default(),
         started,
     };
     with_app(|a| a.snip = Some(session));
@@ -443,11 +436,9 @@ pub fn trace(what: &str, since: Instant) {
 
 /// Hides the snipping window and drops the session.
 pub fn end_snip() {
-    let (hwnd, edit) = with_app(|a| (a.snip_hwnd, a.snip.as_ref().map(|s| s.edit).unwrap_or_default())).unwrap_or_default();
+    let hwnd = with_app(|a| a.snip_hwnd).unwrap_or_default();
+    crate::win::textbox::discard();
     unsafe {
-        if !edit.is_invalid() {
-            let _ = DestroyWindow(edit);
-        }
         let _ = ReleaseCapture();
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
@@ -523,11 +514,17 @@ fn feed(hwnd: HWND, input: Input) {
     dispatch(hwnd, fx);
 }
 
-/// Sets the cursor for a shape: our crosshair for `Cross`, system cursors otherwise.
+/// Sets the snipping window's cursor.
 fn apply_cursor(c: CursorShape) {
+    let scale = with_app(|a| a.snip.as_ref().and_then(|s| s.snipper.source().monitors.first().map(|m| m.scale))).flatten().unwrap_or(1.0);
+    set_cursor(c, scale);
+}
+
+/// Sets the cursor for a shape: our crosshair for `Cross` (sized for the
+/// display `scale`), system cursors otherwise.
+pub fn set_cursor(c: CursorShape, scale: f32) {
     if c == CursorShape::Cross {
         let cur = with_app(|a| {
-            let scale = a.snip.as_ref().and_then(|s| s.snipper.source().monitors.first().map(|m| m.scale)).unwrap_or(1.0);
             let size = (32.0 * scale).round() as u32 | 1;
             match a.crosshair {
                 Some((s, h)) if s == size => Some(h),
@@ -663,94 +660,15 @@ fn replay(hwnd: HWND, dir: i32) {
     dispatch(hwnd, fx);
 }
 
-// ---- text editing with a native edit control (IME-safe) ----
-
-static EDIT_PREV: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+// ---- text entry ----
 
 fn begin_edit(hwnd: HWND, req: sp_snip::TextRequest) {
-    unsafe {
-        let font = CreateFontW(
-            -(req.font.size.round() as i32),
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET.0 as u32,
-            OUT_TT_PRECIS.0 as u32,
-            CLIP_DEFAULT_PRECIS.0 as u32,
-            ANTIALIASED_QUALITY.0 as u32,
-            DEFAULT_PITCH.0 as u32,
-            w!("Microsoft YaHei UI"),
-        );
-        let h = (req.font.size * 1.6) as i32 + 8;
-        let Ok(edit) = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("EDIT"),
-            None,
-            WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE((ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL) as u32),
-            req.at.x as i32 - 2,
-            req.at.y as i32 - 2,
-            (req.font.size * 12.0) as i32,
-            h * 2,
-            hwnd,
-            HMENU(EDIT_ID as *mut _),
-            windows::Win32::Foundation::HINSTANCE::from(GetModuleHandleW(None).unwrap_or_default()),
-            None,
-        ) else {
-            return;
-        };
-        SendMessageW(edit, WM_SETFONT, WPARAM(font.0 as usize), LPARAM(1));
-        let prev = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as usize as isize);
-        EDIT_PREV.store(prev, std::sync::atomic::Ordering::Relaxed);
-        let _ = SetFocus(edit);
-        with_app(|a| {
-            if let Some(s) = a.snip.as_mut() {
-                s.edit = edit;
-            }
-        });
-        EDIT_COLOR.with(|c| c.set(req.color));
-    }
-}
-
-thread_local! {
-    static EDIT_COLOR: std::cell::Cell<Rgba> = const { std::cell::Cell::new(Rgba::BLACK) };
-    static EDIT_BRUSH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
-}
-
-fn end_edit(commit: bool) {
-    let Some((hwnd, edit)) = with_app(|a| a.snip.as_ref().map(|s| (a.snip_hwnd, s.edit))).flatten() else { return };
-    if edit.is_invalid() {
-        return;
-    }
-    let text = unsafe {
-        let n = GetWindowTextLengthW(edit);
-        let mut buf = vec![0u16; n as usize + 1];
-        let got = GetWindowTextW(edit, &mut buf);
-        String::from_utf16_lossy(&buf[..got.max(0) as usize]).replace("\r\n", "\n")
-    };
-    with_app(|a| {
-        if let Some(s) = a.snip.as_mut() {
-            s.edit = HWND::default();
-        }
-    });
-    unsafe {
-        let _ = DestroyWindow(edit);
-        let _ = SetFocus(hwnd);
-    }
-    feed(hwnd, if commit { Input::TextCommitted(text) } else { Input::TextCancelled });
-}
-
-unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if msg == WM_KEYDOWN && wp.0 == 0x1B {
-        end_edit(true);
-        return LRESULT(0);
-    }
-    let prev = EDIT_PREV.load(std::sync::atomic::Ordering::Relaxed);
-    let prev: WNDPROC = unsafe { std::mem::transmute(prev) };
-    unsafe { CallWindowProcW(prev, hwnd, msg, wp, lp) }
+    let origin = with_app(|a| a.snip.as_ref().map(|s| s.origin)).flatten().unwrap_or_default();
+    let done: crate::win::textbox::Done = Box::new(move |text| feed(hwnd, match text {
+        Some(t) => Input::TextCommitted(t),
+        None => Input::TextCancelled,
+    }));
+    crate::win::textbox::open(hwnd, origin.x + req.at.x as i32, origin.y + req.at.y as i32, req.font.size, req.color, done);
 }
 
 // ---- the snipping window ----
@@ -870,28 +788,6 @@ unsafe extern "system" fn snip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             LRESULT(0)
         }
         WM_SYSCHAR => LRESULT(0),
-        WM_CTLCOLOREDIT => {
-            let c = EDIT_COLOR.with(|c| c.get());
-            unsafe {
-                let hdc = HDC(wp.0 as *mut _);
-                SetTextColor(hdc, COLORREF(u32::from(c.r) | u32::from(c.g) << 8 | u32::from(c.b) << 16));
-                SetBkColor(hdc, COLORREF(0x00FF_FFFF));
-                let brush = EDIT_BRUSH.with(|b| {
-                    if b.get() == 0 {
-                        b.set(CreateSolidBrush(COLORREF(0x00FF_FFFF)).0 as isize);
-                    }
-                    b.get()
-                });
-                LRESULT(brush)
-            }
-        }
-        WM_COMMAND => {
-            // EN_KILLFOCUS (0x0200) from the text editor commits the text.
-            if (wp.0 & 0xFFFF) == EDIT_ID && ((wp.0 >> 16) & 0xFFFF) as u32 == 0x0200 {
-                end_edit(true);
-            }
-            LRESULT(0)
-        }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
 }

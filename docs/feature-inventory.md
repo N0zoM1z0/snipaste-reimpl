@@ -59,7 +59,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Rotate, flip, invert, grayscale | invert/grayscale: Pro | P3 | done |
 | | Reset, thumbnail mode, close/recover/destroy, hide/show all, click-through | | P3 | done |
 | | Shadow, smoothing, stay on top, background modes incl. custom color | custom color: Pro | P3 | partial (custom color UI open) |
-| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | open |
+| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | partial (annotate: Space / menu, all tools, follows zoom/rotation; thumbnail annotating and toggling visibility open) |
 | | Crop, copy/save (unscaled), copy text/HTML/path, view in folder, print | unscaled: Pro | P3 | partial (copy, save, quick save; crop open) |
 | | Multi-selection, bulk operations, export selected | Pro | P3 | open |
 | | Esc / Shift+Esc actions; configurable mouse actions | Esc actions: Pro | P3 | done (defaults) |

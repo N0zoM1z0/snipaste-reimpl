@@ -38,7 +38,10 @@ Image windows: wheel zooms at the cursor, Ctrl+wheel changes opacity,
 1/2 rotate, 3/4 flip, 5 grayscale, 6 inverts, middle click resets (twice
 restores the zoom), Shift+double click toggles the thumbnail, Esc or
 double click closes (F3 brings it back), Shift+Esc destroys, Ctrl+C
-copies, right click opens the menu.
+copies, right click opens the menu. Space (or the menu's Annotate) shows
+the annotation toolbar under the image: the snipping tools, undo/redo,
+save, and ✓ to finish; annotations are drawn in image pixels and follow
+zooming and rotation. Esc puts the tool down, a second Esc finishes.
 
 ## Command line
 
@@ -84,7 +87,7 @@ loaded on first use (~0.1 s) and released after three idle minutes.
 
 ```text
 snipaste-reimpl --selftest-snip <dir>    snipping window on a hidden desktop, Quick Save checked
-snipaste-reimpl --selftest-pin           image windows on a hidden desktop
+snipaste-reimpl --selftest-pin           image windows on a hidden desktop (SP_SELFTEST_DIR=<dir> saves an annotated frame)
 snipaste-reimpl --selftest-ocr [models]  Windows OCR and the built-in engine on rendered text
 snipaste-reimpl --selftest-prefs <png>   picture of the Preferences window
 snipaste-reimpl --bench-capture [N]      timings of a snip start (captures into memory only)

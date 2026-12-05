@@ -63,6 +63,24 @@ pub fn monitors(origin: Point) -> Vec<Monitor> {
     v.into_iter().map(|(r, scale)| Monitor { rect: Rect::new(r.x - origin.x, r.y - origin.y, r.width, r.height), scale }).collect()
 }
 
+/// Work area (screen coordinates, without the taskbar) and display scale
+/// of the monitor nearest to a screen point.
+pub fn work_area_at(p: Point) -> (Rect, f32) {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromPoint};
+    unsafe {
+        let hm = MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+            return (virtual_screen(), 1.0);
+        }
+        let r = mi.rcWork;
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        (Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top), dx as f32 / 96.0)
+    }
+}
+
 /// A top-down 32-bit DIB section selected into a memory DC.
 struct Dib {
     dc: HDC,

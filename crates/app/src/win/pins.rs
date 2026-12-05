@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, ReleaseDC, ScreenToClient, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -25,6 +25,8 @@ use crate::win::{keys, output};
 struct PinWin {
     hwnd: HWND,
     pin: Pin,
+    /// Cursor over the client area (annotation tools change it).
+    cursor: sp_snip::CursorShape,
 }
 
 #[derive(Default)]
@@ -76,6 +78,12 @@ fn register_class() {
 /// Pushes a pin's frame to its layered window.
 fn present(hwnd: HWND, pin: &Pin) {
     let frame = with_app(|a| pin.frame(&a.shaper)).unwrap_or_else(|| pin.frame(&sp_paint::text::BoxShaper));
+    let r = pin.window_rect();
+    present_frame(hwnd, &frame, Point::new(r.x, r.y), pin.window_alpha());
+}
+
+/// Shows a rendered frame (premultiplied BGRA) at a screen position.
+fn present_frame(hwnd: HWND, frame: &Image, at: Point, alpha: u8) {
     let (w, h) = (frame.width(), frame.height());
     unsafe {
         let screen = GetDC(HWND::default());
@@ -96,10 +104,10 @@ fn present(hwnd: HWND, pin: &Pin) {
         if let Ok(bmp) = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
             std::ptr::copy_nonoverlapping(frame.data().as_ptr(), bits as *mut u8, frame.data().len());
             let old = SelectObject(mem, bmp);
-            let pos = POINT { x: pin.pos.x, y: pin.pos.y };
+            let pos = POINT { x: at.x, y: at.y };
             let size = SIZE { cx: w as i32, cy: h as i32 };
             let src = POINT::default();
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: pin.opacity, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
             let _ = UpdateLayeredWindow(hwnd, screen, Some(&pos), Some(&size), mem, Some(&src), windows::Win32::Foundation::COLORREF(0), Some(&blend), ULW_ALPHA);
             SelectObject(mem, old);
             let _ = DeleteObject(bmp);
@@ -130,7 +138,7 @@ fn create_window(pin: Pin) -> HWND {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
     }
-    with_pins(|p| p.shown.push(PinWin { hwnd, pin }));
+    with_pins(|p| p.shown.push(PinWin { hwnd, pin, cursor: sp_snip::CursorShape::Move }));
     if with_app(|a| a.cfg.settings.bool("Paste/flash_on_pasted", true)).unwrap_or(true) {
         with_pins(|p| p.flashing.push((hwnd, 6)));
         unsafe {
@@ -173,14 +181,13 @@ pub fn pin_image(img: Image, at: Option<Point>) {
 }
 
 fn pin_with_source(img: Image, source: Source, at: Option<Point>) {
-    let (theme, scale, shadow, smooth, opacity) = with_app(|a| {
+    let (theme, shadow, smooth, opacity) = with_app(|a| {
         let s = &a.cfg.settings;
-        (a.cfg.theme(), 1.0f32, s.bool("Paste/show_shadow", true), s.bool("Paste/smooth_scaling", true), s.int("Paste/default_opacity", 100).clamp(10, 100))
+        (a.cfg.theme(), s.bool("Paste/show_shadow", true), s.bool("Paste/smooth_scaling", true), s.int("Paste/default_opacity", 100).clamp(10, 100))
     })
-    .unwrap_or((Rgba::rgb(30, 144, 255), 1.0, true, true, 100));
+    .unwrap_or((Rgba::rgb(30, 144, 255), true, true, 100));
     let mut pin = Pin::new(img, source, Point::new(0, 0));
     pin.theme = theme;
-    pin.scale = scale;
     pin.shadow = shadow;
     pin.smooth = smooth;
     pin.opacity = (opacity * 255 / 100) as u8;
@@ -196,6 +203,7 @@ fn pin_with_source(img: Image, source: Source, at: Option<Point>) {
             Point::new(c.x - w as i32 / 2 - m, c.y - h as i32 / 2 - m)
         }
     };
+    (pin.screen, pin.scale) = sp_win::screen::work_area_at(Point::new(pin.pos.x + m, pin.pos.y + m));
     if with_pins(|p| p.hidden).unwrap_or(false) {
         set_hidden(false);
     }
@@ -371,11 +379,30 @@ pub fn toggle_click_through_at_cursor() {
 }
 
 fn redraw(hwnd: HWND) {
-    // Present outside the registry borrow: rendering may need the app state.
-    let pin = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| snapshot(&w.pin))).flatten();
-    if let Some(pin) = pin {
-        present(hwnd, &pin);
+    // Render inside the registry borrow (no copy of the pin), present outside
+    // it: UpdateLayeredWindow may send messages back to the window.
+    let rendered = with_pins(|p| {
+        let w = p.shown.iter().find(|w| w.hwnd == hwnd)?;
+        let frame = with_app(|a| w.pin.frame(&a.shaper)).unwrap_or_else(|| w.pin.frame(&sp_paint::text::BoxShaper));
+        let r = w.pin.window_rect();
+        Some((frame, Point::new(r.x, r.y), w.pin.window_alpha()))
+    })
+    .flatten();
+    if let Some((frame, at, alpha)) = rendered {
+        present_frame(hwnd, &frame, at, alpha);
     }
+}
+
+/// The work area and display scale follow the window to its monitor.
+fn update_screen(hwnd: HWND) {
+    with_pins(|p| {
+        if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+            let r = w.pin.image_rect();
+            let (screen, scale) = sp_win::screen::work_area_at(Point::new(r.x + r.width / 2, r.y + r.height / 2));
+            w.pin.screen = screen;
+            w.pin.scale = scale;
+        }
+    });
 }
 
 /// A cheap copy of a pin for rendering (the image is shared by cloning once).
@@ -424,10 +451,11 @@ fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
                 if GetWindowRect(hwnd, &mut r).is_ok() {
                     with_pins(|p| {
                         if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
-                            w.pin.pos = Point::new(r.left, r.top);
+                            w.pin.move_window_to(Point::new(r.left, r.top));
                         }
                     });
                 }
+                update_screen(hwnd);
             },
             PinEffect::Close => close(hwnd, false),
             PinEffect::Destroy => close(hwnd, true),
@@ -465,7 +493,28 @@ fn run_effects(hwnd: HWND, fx: Vec<PinEffect>) {
                 }
             }
             PinEffect::Menu(p) => menu(hwnd, p),
-            PinEffect::Annotate => {}
+            PinEffect::Cursor(c) => {
+                let scale = with_pins(|p| {
+                    let w = p.shown.iter_mut().find(|w| w.hwnd == hwnd)?;
+                    w.cursor = c;
+                    Some(w.pin.scale)
+                })
+                .flatten()
+                .unwrap_or(1.0);
+                crate::win::app::set_cursor(c, scale);
+            }
+            PinEffect::EditText { at, size, color } => {
+                let origin = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| w.pin.window_rect())).flatten();
+                if let Some(r) = origin {
+                    let done: crate::win::textbox::Done = Box::new(move |text| {
+                        handle(hwnd, match text {
+                            Some(t) => Input::TextCommitted(t),
+                            None => Input::TextCancelled,
+                        })
+                    });
+                    crate::win::textbox::open(hwnd, r.x + at.x, r.y + at.y, size, color, done);
+                }
+            }
         }
     }
 }
@@ -478,12 +527,16 @@ fn close(hwnd: HWND, destroy: bool) {
     })
     .flatten();
     with_pins(|p| p.flashing.retain(|(h, _)| *h != hwnd));
+    if crate::win::textbox::owner() == Some(hwnd) {
+        crate::win::textbox::discard();
+    }
     unsafe {
         let _ = KillTimer(hwnd, FLASH_TIMER);
         let _ = DestroyWindow(hwnd);
     }
     if let (Some(mut pin), false) = (pin, destroy) {
         pin.flash = false;
+        pin.set_annotating(false);
         with_pins(|p| {
             p.closed.push(pin);
             while p.closed.len() > max {
@@ -495,9 +548,10 @@ fn close(hwnd: HWND, destroy: bool) {
 }
 
 fn menu(hwnd: HWND, at: Point) {
-    let Some((shadow, smooth, topmost, inverted, gray)) =
-        with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| (w.pin.shadow, w.pin.smooth, w.pin.topmost, w.pin.inverted, w.pin.grayscale))).flatten()
-    else {
+    let Some((shadow, smooth, topmost, inverted, gray, annotating)) = with_pins(|p| {
+        p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| (w.pin.shadow, w.pin.smooth, w.pin.topmost, w.pin.inverted, w.pin.grayscale, w.pin.annotating()))
+    })
+    .flatten() else {
         return;
     };
     let check = |on: bool| if on { MF_CHECKED } else { MF_UNCHECKED };
@@ -505,6 +559,7 @@ fn menu(hwnd: HWND, at: Point) {
         let Ok(m) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(m, MF_STRING, 1, w!("Copy\tCtrl+C"));
         let _ = AppendMenuW(m, MF_STRING, 2, w!("Save image as...\tCtrl+S"));
+        let _ = AppendMenuW(m, MF_STRING | check(annotating), 3, w!("Annotate\tSpace"));
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
         let zoom = CreatePopupMenu().unwrap_or_default();
         for (id, label) in [(30, w!("33.3%")), (31, w!("50%")), (32, w!("100%")), (33, w!("200%"))] {
@@ -540,6 +595,14 @@ fn menu(hwnd: HWND, at: Point) {
         match cmd {
             1 => run_effects(hwnd, vec![PinEffect::Copy]),
             2 => run_effects(hwnd, vec![PinEffect::Save]),
+            3 => {
+                with_pins(|p| {
+                    if let Some(w) = p.shown.iter_mut().find(|w| w.hwnd == hwnd) {
+                        w.pin.set_annotating(!annotating);
+                    }
+                });
+                redraw(hwnd);
+            }
             30..=33 => {
                 let z = [0.333, 0.5, 1.0, 2.0][(cmd - 30) as usize];
                 with_pins(|p| {
@@ -606,9 +669,34 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_LBUTTONDOWN => {
             unsafe {
                 let _ = SetFocus(hwnd);
+                // Drawing keeps receiving the mouse outside the window.
+                SetCapture(hwnd);
             }
             handle(hwnd, Input::Down(local_pt(lp), Button::Left, mods(wp)));
             LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            handle(hwnd, Input::Up(local_pt(lp), Button::Left, mods(wp)));
+            unsafe {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            handle(hwnd, Input::Move(local_pt(lp)));
+            LRESULT(0)
+        }
+        WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == HTCLIENT => {
+            let shape = with_pins(|p| p.shown.iter().find(|w| w.hwnd == hwnd).map(|w| (w.cursor, w.pin.scale))).flatten();
+            match shape {
+                Some((c, scale)) => {
+                    crate::win::app::set_cursor(c, scale);
+                    LRESULT(1)
+                }
+                None => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+            }
         }
         WM_LBUTTONDBLCLK | WM_NCLBUTTONDBLCLK => {
             handle(hwnd, Input::DoubleClick(local_pt(lp), Button::Left, keys::mods()));
@@ -648,6 +736,7 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         WM_EXITSIZEMOVE => {
+            update_screen(hwnd);
             save_session();
             LRESULT(0)
         }
@@ -750,4 +839,28 @@ pub fn test_closed() -> usize {
 
 pub fn test_input(hwnd: HWND, input: Input) {
     handle(hwnd, input);
+}
+
+/// The window bitmap of a pin (self-tests).
+pub fn test_frame(hwnd: HWND) -> Option<Image> {
+    with_pins(|p| {
+        let w = p.shown.iter().find(|w| w.hwnd == hwnd)?;
+        with_app(|a| w.pin.frame(&a.shaper))
+    })
+    .flatten()
+}
+
+/// Annotation state of a pin: (annotating, items, image rect and toolbar
+/// buttons in window-local coordinates).
+pub type AnnotationState = (bool, usize, Rect, Vec<(sp_snip::Action, Rect)>);
+
+pub fn test_annotation(hwnd: HWND) -> Option<AnnotationState> {
+    with_pins(|p| {
+        let w = p.shown.iter().find(|w| w.hwnd == hwnd)?;
+        let win = w.pin.window_rect();
+        let loc = |r: Rect| Rect::new(r.x - win.x, r.y - win.y, r.width, r.height);
+        let buttons = w.pin.bars().map(|(tb, _)| tb.items.iter().map(|(a, r)| (*a, loc(*r))).collect()).unwrap_or_default();
+        Some((w.pin.annotating(), w.pin.scene.len(), loc(w.pin.image_rect()), buttons))
+    })
+    .flatten()
 }

@@ -309,7 +309,73 @@ fn run_pin_selftest() -> Result<String, String> {
     pins::paste_command(sp_cli::PasteArgs { source: sp_cli::PasteSource::Plain("Hello 截图\nsecond line".into()), pos: Some((100, 100)) });
     let text = pins::test_state();
     let tr = text.first().ok_or("text pin missing")?.1;
-    Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}", tr.width, tr.height))
+    let annotated = pin_annotation_selftest(&real)?;
+    Ok(format!("pin selftest ok: window {rect:?}, zoomed to {zoom}, rotated, closed + recovered + destroyed, text pin {}x{}, {annotated}", tr.width, tr.height))
+}
+
+/// Annotating a pin with real window messages: Space, toolbar, a drawn
+/// rectangle, text typed into the text box, Esc twice.
+fn pin_annotation_selftest(real: &dyn Fn(HWND) -> Rect) -> Result<String, String> {
+    use crate::win::pins;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowTextW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+    let mut img = Image::new(240, 120, Order::Bgra);
+    for y in 0..120 {
+        for x in 0..240 {
+            img.set_pixel(x, y, Rgba::rgb(230, 230, 230));
+        }
+    }
+    pins::pin_image(img, Some(Point::new(500, 300)));
+    let (hwnd, plain, _, _) = *pins::test_state().last().ok_or("no pin")?;
+    let send = |msg: u32, wp: usize, x: i32, y: i32| unsafe {
+        SendMessageW(hwnd, msg, WPARAM(wp), lp(x, y));
+    };
+    let click = |r: Rect| {
+        send(WM_LBUTTONDOWN, 1, r.x + r.width / 2, r.y + r.height / 2);
+        send(WM_LBUTTONUP, 0, r.x + r.width / 2, r.y + r.height / 2);
+    };
+    send(WM_KEYDOWN, 0x20, 0, 0); // Space
+    let (on, _, img_r, buttons) = pins::test_annotation(hwnd).ok_or("pin gone")?;
+    let grown = pins::test_state().iter().find(|s| s.0 == hwnd).map(|s| s.1).ok_or("pin gone")?;
+    if !on || buttons.is_empty() || grown.height <= plain.height || real(hwnd) != grown {
+        return Err(format!("annotation mode: on {on}, window {:?} vs {grown:?} (plain {plain:?})", real(hwnd)));
+    }
+    let button = |a: sp_snip::Action| buttons.iter().find(|(b, _)| *b == a).map(|(_, r)| *r).ok_or(format!("no {a:?} button"));
+    click(button(sp_snip::Action::Tool(sp_snip::Tool::Shape))?);
+    send(WM_LBUTTONDOWN, 1, img_r.x + 20, img_r.y + 20);
+    send(WM_MOUSEMOVE, 1, img_r.x + 80, img_r.y + 50);
+    send(WM_MOUSEMOVE, 1, img_r.x + 120, img_r.y + 70);
+    send(WM_LBUTTONUP, 0, img_r.x + 120, img_r.y + 70);
+    let items = pins::test_annotation(hwnd).ok_or("pin gone")?.1;
+    if items != 1 {
+        return Err(format!("{items} items after drawing a rectangle"));
+    }
+    click(button(sp_snip::Action::Tool(sp_snip::Tool::Text))?);
+    send(WM_LBUTTONDOWN, 1, img_r.x + 30, img_r.y + 90);
+    send(WM_LBUTTONUP, 0, img_r.x + 30, img_r.y + 90);
+    let edit = crate::win::textbox::test_edit().ok_or("the text box did not open")?;
+    unsafe {
+        let _ = SetWindowTextW(edit, &windows::core::HSTRING::from("Note 注释"));
+        SendMessageW(edit, WM_KEYDOWN, WPARAM(0x1B), LPARAM(0)); // Esc commits
+    }
+    let items = pins::test_annotation(hwnd).ok_or("pin gone")?.1;
+    if items != 2 || crate::win::textbox::test_edit().is_some() {
+        return Err(format!("{items} items after the text box"));
+    }
+    if let (Some(dir), Some(frame)) = (std::env::var_os("SP_SELFTEST_DIR"), pins::test_frame(hwnd)) {
+        // Over white, to look at the layered window's pixels.
+        let mut shown = Image::filled(frame.width(), frame.height(), Order::Bgra, Rgba::WHITE);
+        sp_image::composite::blend(&mut shown, &frame, 0, 0, 255);
+        let png = sp_image::codec::encode_png(&shown, &Default::default()).map_err(|e| e.to_string())?;
+        std::fs::write(std::path::Path::new(&dir).join("pin_annotation.png"), png).map_err(|e| e.to_string())?;
+    }
+    send(WM_KEYDOWN, 0x1B, 0, 0); // puts the tool down
+    send(WM_KEYDOWN, 0x1B, 0, 0); // leaves annotation mode
+    let (on, items, _, _) = pins::test_annotation(hwnd).ok_or("Esc closed the pin instead")?;
+    let back = pins::test_state().iter().find(|s| s.0 == hwnd).map(|s| s.1).ok_or("pin gone")?;
+    if on || items != 2 || back != plain || real(hwnd) != plain {
+        return Err(format!("after Esc: annotating {on}, {items} items, window {back:?} vs {plain:?}"));
+    }
+    Ok(format!("annotated: toolbar window {}x{}, rectangle + text", grown.width, grown.height))
 }
 
 /// Drives the real snipping window on a hidden desktop and checks a Quick Save.
