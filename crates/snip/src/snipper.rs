@@ -413,6 +413,11 @@ impl Snipper {
     }
 
     /// The detected region under the pointer (self-tests).
+    /// The hover description shown now (tests).
+    pub fn test_tip(&self) -> Option<(Rect, String)> {
+        self.hover_tip()
+    }
+
     pub fn test_hover(&self) -> Option<Rect> {
         self.hover
     }
@@ -693,9 +698,43 @@ impl Snipper {
         v
     }
 
+    /// The description of the control under the pointer and where it goes.
+    fn hover_tip(&self) -> Option<(Rect, String)> {
+        let p = ipt(self.pointer);
+        let (scale, b) = (self.scale(), self.bounds());
+        if let Some(tb) = self.toolbar() {
+            if let Some(a) = tb.hit(p.x, p.y) {
+                let r = tb.items.iter().find(|(x, _)| *x == a)?.1;
+                let text = toolbar::action_tip(a, true);
+                // Above the button when the property bar is below it.
+                let bar_below = self.editor.tool().is_some() && self.propbar(&tb).is_some_and(|pb| pb.rect.y > tb.rect.y);
+                return Some((toolbar::tip_rect(r, &text, scale, b, bar_below), text));
+            }
+            if let (Some(pb), Some(t)) = (self.propbar(&tb), self.editor.tool()) {
+                if let Some(prop) = pb.hit(p.x, p.y) {
+                    let r = pb.items.iter().find(|(x, _)| *x == prop)?.1;
+                    let text = toolbar::prop_tip(prop, t).to_string();
+                    return Some((toolbar::tip_rect(r, &text, scale, b, false), text));
+                }
+            }
+        }
+        let lp = self.label_parts().filter(|lp| lp.all.contains(p))?;
+        let (r, text) = if lp.unit.contains(p) {
+            (lp.unit, "Size unit: px / dip / pt")
+        } else if lp.lock.contains(p) {
+            (lp.lock, "Lock aspect ratio")
+        } else if lp.corner.contains(p) {
+            (lp.corner, "Rounded corners (wheel: radius)")
+        } else {
+            (lp.text, "Set position and size")
+        };
+        Some((toolbar::tip_rect(r, text, scale, b, true), text.to_string()))
+    }
+
     /// Everything drawn on top of the screenshot, for damage tracking.
     fn chrome_rects(&self) -> Vec<Rect> {
         let mut v = Vec::new();
+        v.extend(self.hover_tip().map(|(r, _)| r.inflate(1)));
         let reach = (self.cfg.border_width * self.scale()).round() as i32 + (6.0 * self.scale()).ceil() as i32 + 2;
         if let Some(h) = self.highlight() {
             v.push(h.inflate(reach));
@@ -1518,6 +1557,14 @@ impl Snipper {
             layer(mr, &mut |img, _| {
                 let r = img.bounds();
                 self.draw_magnifier(img, r, shaper);
+            });
+        }
+        // The description of the control under the pointer, on top.
+        if let Some((tr, text)) = self.hover_tip() {
+            let size = (12.0 * scale).round();
+            layer(tr, &mut |img, _| {
+                let r = img.bounds();
+                draw_label(img, r, &text, size, Rgba::WHITE, Rgba::rgba(35, 35, 35, 235), shaper);
             });
         }
     }

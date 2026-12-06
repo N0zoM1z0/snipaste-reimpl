@@ -196,6 +196,7 @@ pub struct Pin {
     shadow_cache: std::cell::RefCell<Option<(ShadowKey, Image)>>,
     prev_zoom: Option<f32>,
     hover: Option<Action>,
+    hover_prop: Option<Prop>,
 }
 
 pub const ZOOM_STEPS: [f32; 15] = [0.1, 0.15, 0.25, 0.333, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
@@ -241,6 +242,7 @@ impl Pin {
             shadow_cache: std::cell::RefCell::new(None),
             prev_zoom: None,
             hover: None,
+            hover_prop: None,
         }
     }
 
@@ -572,12 +574,27 @@ impl Pin {
             _ => true,
         };
         toolbar::draw_toolbar(&mut out, &tbl, a.tool(), self.hover, &enabled, self.theme);
+        let mut pb_local = None;
         if let (Some(pb), Some(t)) = (pb, a.tool()) {
             let st = a.style(t);
             let mut pbl = pb.clone();
             pbl.rect = loc(pbl.rect);
             pbl.items.iter_mut().for_each(|(_, r)| *r = loc(*r));
+            pb_local = Some(pbl.clone());
             toolbar::draw_props(&mut out, &pbl, &st.sizes, st.size_index, &self.palette, Rgba::rgb(st.color.r, st.color.g, st.color.b), Action::Tool(t), self.theme);
+        }
+        // The description of the hovered control, kept inside the window.
+        let tip = match (self.hover, self.hover_prop, a.tool()) {
+            (Some(h), _, _) => tbl.items.iter().find(|(x, _)| *x == h).map(|(_, r)| (*r, toolbar::action_tip(h, false))),
+            (None, Some(p), Some(t)) => pb_local.and_then(|pbl| pbl.items.iter().find(|(x, _)| *x == p).map(|(_, r)| (*r, toolbar::prop_tip(p, t).to_string()))),
+            _ => None,
+        };
+        if let Some((r, text)) = tip {
+            let tr = toolbar::tip_rect(r, &text, self.scale, Rect::new(0, 0, win.width, win.height), true);
+            let mut img = Image::new(tr.width as u32, tr.height as u32, Order::Bgra);
+            let b = img.bounds();
+            sp_snip::snipper::draw_label(&mut img, b, &text, (12.0 * self.scale).round(), Rgba::WHITE, Rgba::rgba(35, 35, 35, 235), shaper);
+            sp_image::composite::blend(&mut out, &img, tr.x, tr.y, 255);
         }
         out
     }
@@ -916,8 +933,10 @@ impl Pin {
             Input::Move(p) => {
                 let sp = screen(p);
                 let hover = bars.as_ref().and_then(|(tb, _)| tb.hit(sp.x, sp.y));
-                if hover != self.hover {
+                let hover_prop = bars.as_ref().and_then(|(_, pb)| pb.as_ref().and_then(|pb| pb.hit(sp.x, sp.y)));
+                if hover != self.hover || hover_prop != self.hover_prop {
                     self.hover = hover;
+                    self.hover_prop = hover_prop;
                     fx.push(Redraw);
                 }
                 let a = self.annot.as_ref()?;

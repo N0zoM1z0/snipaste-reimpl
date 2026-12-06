@@ -400,3 +400,32 @@ fn default_tool_and_custom_color() {
     assert_eq!(toolbar::Tool::parse("mosaic"), Some(toolbar::Tool::Effect));
     assert_eq!(toolbar::Tool::parse("none"), None);
 }
+
+#[test]
+fn hovered_controls_are_described() {
+    let mut s = snipper();
+    drag(&mut s, p(300.0, 200.0), p(700.0, 400.0), Mods::NONE);
+    // Sweep under the selection: every toolbar button has a description.
+    let mut seen = Vec::new();
+    for x in (0..760).step_by(4) {
+        for y in [415.0, 420.0, 425.0] {
+            s.handle(Input::Move(p(x as f32, y)));
+            if let Some((r, text)) = s.test_tip() {
+                assert!(r.y >= 400 || s.tool().is_some(), "below the toolbar button: {r:?}");
+                if !seen.contains(&text) {
+                    seen.push(text);
+                }
+            }
+        }
+    }
+    for want in ["Rectangle / Ellipse (Ctrl+1)", "Copy (Ctrl+C)", "Pin to screen (Ctrl+T)", "Undo (Ctrl+Z)"] {
+        assert!(seen.iter().any(|t| t == want), "{want} missing in {seen:?}");
+    }
+    // The size label's buttons too.
+    s.handle(Input::Move(p(415.5, 186.5)));
+    assert_eq!(s.test_tip().map(|t| t.1).as_deref(), Some("Lock aspect ratio"));
+    // Away from controls: nothing; drawing it repaints its place.
+    let fx = s.handle(Input::Move(p(500.0, 300.0)));
+    assert!(s.test_tip().is_none());
+    assert!(fx.iter().any(|e| matches!(e, Effect::Redraw(_))));
+}

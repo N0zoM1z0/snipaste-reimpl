@@ -33,6 +33,10 @@ magnifier); a panel in a free corner lists the keys for the current state
 double click copies, Ctrl+S saves, Ctrl+Shift+S quick-saves, Ctrl+T or
 middle click pins, `,` / `.` replay earlier snips, R reuses earlier areas,
 F5 refreshes the screenshot, Esc or right click leaves.
+Hovering a toolbar button, a property-bar control or a size-label button
+shows a short English description with its key (ours; the reference has
+none).
+
 The size label above the selection takes a typed size (click the
 numbers), switches units (px, dip, pt), locks the aspect ratio for
 resizing and new selections, and turns rounded corners on (the wheel over

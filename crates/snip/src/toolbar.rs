@@ -57,6 +57,70 @@ pub enum Action {
     Done,
 }
 
+/// The hover description of a toolbar button (with its key when `keys`).
+pub fn action_tip(a: Action, keys: bool) -> String {
+    let (text, key) = match a {
+        Action::Tool(t) => {
+            let name = match t {
+                Tool::Shape => "Rectangle / Ellipse",
+                Tool::Line => "Line / Arrow",
+                Tool::Pencil => "Pencil",
+                Tool::Marker => "Highlighter",
+                Tool::Effect => "Mosaic / Blur",
+                Tool::Text => "Text",
+                Tool::Eraser => "Eraser",
+                Tool::Number => "Step number",
+                Tool::Magnify => "Magnifier",
+            };
+            let i = Tool::ALL.iter().position(|x| *x == t).unwrap_or(0) + 1;
+            return if keys { format!("{name} (Ctrl+{i})") } else { name.to_string() };
+        }
+        Action::Undo => ("Undo", "Ctrl+Z"),
+        Action::Redo => ("Redo", "Ctrl+Y"),
+        Action::Ocr => ("Extract text (OCR)", ""),
+        Action::Barcode => ("Scan QR / barcode", ""),
+        Action::Close => ("Close", "Esc"),
+        Action::Pin => ("Pin to screen", "Ctrl+T"),
+        Action::Save => return if keys { "Save as (Ctrl+S) · Shift: quick save".into() } else { "Save as · Shift: quick save".into() },
+        Action::Copy => ("Copy", "Ctrl+C"),
+        Action::Done => ("Finish annotating", ""),
+    };
+    if keys && !key.is_empty() { format!("{text} ({key})") } else { text.to_string() }
+}
+
+/// The hover description of a property-bar control for a tool.
+pub fn prop_tip(p: Prop, t: Tool) -> &'static str {
+    match p {
+        Prop::Size(_) => "Pen size",
+        Prop::Color(_) => "Color",
+        Prop::Custom => "Custom color...",
+        Prop::Variant => match t {
+            Tool::Shape | Tool::Marker | Tool::Eraser => "Rectangle / Ellipse",
+            Tool::Line => "Arrow head on / off",
+            Tool::Pencil => "Smooth stroke",
+            Tool::Effect => "Mosaic / Blur",
+            Tool::Text => "Text outline",
+            _ => "Style",
+        },
+        Prop::Fill => match t {
+            Tool::Shape => "Filled shape",
+            _ => "Box instead of brush",
+        },
+    }
+}
+
+/// Where a hover description of `text` goes: under `anchor` (above when
+/// `above` or when there is no room), kept inside `screen`.
+pub fn tip_rect(anchor: Rect, text: &str, scale: f32, screen: Rect, above: bool) -> Rect {
+    let w = ((text.chars().count() as f32 * 6.6 + 16.0) * scale).round() as i32;
+    let h = (22.0 * scale).round() as i32;
+    let gap = (4.0 * scale).round() as i32;
+    let below = anchor.bottom() + gap;
+    let y = if !above && below + h <= screen.bottom() { below } else { (anchor.y - gap - h).max(screen.y) };
+    let x = (anchor.x + anchor.width / 2 - w / 2).clamp(screen.x, (screen.right() - w).max(screen.x));
+    Rect::new(x, y, w, h)
+}
+
 /// A property-bar control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Prop {

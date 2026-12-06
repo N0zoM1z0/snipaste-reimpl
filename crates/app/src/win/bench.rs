@@ -824,6 +824,14 @@ fn run_selftest(out: &std::path::Path) -> Result<String, String> {
     if items != 1 {
         return Err(format!("{items} annotations after drawing"));
     }
+    // Hover a toolbar button: its description shows in the frame.
+    let tip_at = (0..900).step_by(3).flat_map(|x| (0..600).step_by(6).map(move |y| (x, y))).find(|&(x, y)| {
+        send(WM_MOUSEMOVE, 0, x, y);
+        app::with_app(|a| a.snip.as_ref().and_then(|s| s.snipper.test_tip()).is_some_and(|t| t.1.starts_with("Pin"))).unwrap_or(false)
+    });
+    if tip_at.is_none() {
+        return Err("no description over the toolbar's Pin button".into());
+    }
     // Paint through the real WM_PAINT path and keep the frame.
     send(WM_PAINT, 0, 0, 0);
     let frame = app::with_app(|a| a.snip.as_ref().map(|s| s.back.clone())).flatten().ok_or("no frame")?;
