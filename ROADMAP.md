@@ -41,7 +41,8 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 - [x] Window and element detection as the reference does it (see `docs/reverse-engineering/06-snip.md`): element mode first, MSAA hit-test descent on a worker with watchdog and `Snip/crashes`, refine-only re-checks, wheel levels that hold, 88 ms out-circ transitions, reference window filters and clipping (`--selftest-elements` runs it end to end on a hidden desktop).
 - [x] Every annotation tool in the toolbar; text through a native edit box (IME-safe); outputs: copy (PNG + DIBV5), Save As, Quick Save, copy as file, pin, OCR, QR/barcode, `-o` chains, auto save.
 - [x] Snip history records and replay (`,` / `.`), history areas (R), refresh (F5), `--area/--size/--full/--last/--active-window/--active-screen/--delay/--hold`.
-- [ ] HDR correction, custom snip dialog and presets, selection thumbnail, printing, sounds.
+- [x] Custom Snip dialog and size/region presets (the reference's format), size label with typed size, units, aspect lock and rounded corners, printing, sounds, output border, default annotation tool, custom colours, hover descriptions of every control.
+- [ ] HDR correction.
 
 **Gate:** p50 < 25 ms not met with BitBlt (49 ms p50 to the first frame, reference 76 ms); met in fast-capture mode (≈ 23 ms). `--selftest-snip` ✔, offscreen frame rendering ✔.
 
@@ -54,14 +55,16 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 - [x] Image groups: create (named, optionally activated), rename, switch (next, previous, by name, from a list), empty, close, remove empty groups, move a window to a group, flash after switching; Group Manager with reordering and `.zip` import/export; only the current group in memory.
 - [x] Animated GIF, APNG and WebP windows: play/pause, previous/next frame, speed; frames decoded once within a memory budget, the source file saved with the session; window frames redraw without copies (shadow cached, 1080p in ~3.4 ms).
 - [x] Rich HTML (`sp-text`): lenient parser, simple style sheets (tag/class rules), inline CSS and legacy attributes, display-scaled CSS units, font lists resolved to installed families with per-run CJK fallback, paragraphs, headings, lists, block quotes, rules, tables, `pre`/`code`, links, highlights, inline `data:` images, word and CJK line breaking, shrink-to-fit; plain-text extraction for "copy text".
-- [ ] Drag and drop, crop, multi-selection, magnetic attach, importing the reference's group archives.
+- [x] Drag and drop (files, image data, web images with download), crop, multi-selection, magnetic attach, the reference's thumbnails (a part of the image; selection by right-drag) and background modes.
+- [ ] Virtual desktops.
 
 **Gate:** `--selftest-pin` ✔ (zoom, rotate, close/recover, destroy, text pins, annotation with real mouse/keyboard messages and the text box, an animated GIF playing and pausing); `--selftest-groups` ✔ (create, switch, move, export + import, close, remove empty, restart from disk, empty).
 
 ## P4 — Shell and integration — core done
 
 - [x] Tray icon and menu, global hotkeys (snip, snip and copy, paste, hide/show, click-through), single instance with argument forwarding, run on startup, Preferences window, whiteboard (double Esc), paste-as-image / plain text, external commands, hotkey toggling, history clearing.
-- [ ] Hot corners and super snip, virtual desktops, share, printing, sounds, more hotkey actions and custom commands, the full Preferences tabs, theme following the system.
+- [x] Hot corners and super snip, every action and any command line as a hotkey (custom commands with program blacklists), the full Preferences (eight tabs), theme following the Windows accent colour.
+- [ ] Share panel, virtual desktops.
 
 **Gate:** CLI commands accepted by a running instance ✔ (parser + forwarding); `--selftest-prefs` ✔.
 
@@ -70,4 +73,5 @@ Carried forward: per-key defaults are collected as each feature lands (P2–P4);
 - [x] OCR: built-in PP-OCRv4 (detection + recognition, pure-Rust `rten` inference, models fetched by script), Windows OCR (WinRT), Tesseract; CJK lines joined correctly (`--selftest-ocr`).
 - [x] QR / barcode scan and decode (rxing; light-on-dark codes).
 - [x] The reference's `config.ini` is read and written in place (same keys and format).
-- [ ] HDR correction, import of the reference's history and groups, macOS and Linux shells.
+- [x] Import of a Snipaste profile: snip history with its annotations, image groups with their windows (`docs/reverse-engineering/10-history-records.md`).
+- [ ] HDR correction, macOS and Linux shells.

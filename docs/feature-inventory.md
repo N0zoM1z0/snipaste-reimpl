@@ -26,7 +26,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | **Visual aids** | Magnifier (scale, grid, mask/border/anchors, tips) | | P2 | done |
 | | Color picker: RGB/HEX/HSV/HSL/HSI/CMYK, upper-case, without `#`, color space | HSV & others: Pro | P2 | done (C copies, Shift cycles) |
 | | Cross lines (Alt / auto / never), coordinates, key-binding tips, usage tips | | P2 | done (Alt toggles cross lines + selection edges; key-binding tips panel; magnifier hints; usage tips open) |
-| **Snip outputs** | Copy, save (dialog, last folder/extension), quick save, pin, print | | P2 | done (print open) |
+| **Snip outputs** | Copy, save (dialog, last folder/extension), quick save, pin, print | | P2 | done |
 | | Auto save to folder; path variables in save folders | variables: Pro | P2 | done |
 | | Copy image as file (Ctrl+Alt+C, naming pattern) | Pro | P2 | done |
 | | Output with shadow (Ctrl+button) / border; shadow and border options | Pro | P2 | done (Ctrl+button shadow; `Output/border_width` border, rounded with the corners) |
@@ -59,7 +59,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | Rotate, flip, invert, grayscale | invert/grayscale: Pro | P3 | done |
 | | Reset, thumbnail mode, close/recover/destroy, hide/show all, click-through | | P3 | done |
 | | Shadow, smoothing, stay on top, background modes incl. custom color | custom color: Pro | P3 | done (the reference's five modes, pseudo transparent by default; custom colour kept in output) |
-| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | partial (annotate: Space / menu, all tools, follows zoom/rotation; show/hide annotations; thumbnails annotated at their scale) |
+| | Annotate on windows (incl. thumbnail mode), toggle annotations | thumbnail/toggle: Pro | P3 | done (annotate: Space / menu, all tools, follows zoom/rotation; show/hide annotations; thumbnails annotated at their scale) |
 | | Crop, copy/save (unscaled), copy text/HTML/path, view in folder, print | unscaled: Pro | P3 | done (copy, save, quick save, crop, copy file path, view in folder, print) |
 | | Multi-selection, bulk operations, export selected | Pro | P3 | done (Ctrl+click, Ctrl+A, keys/wheel/menu on all, drag together, close with confirmation, export) |
 | | Esc / Shift+Esc actions; configurable mouse actions | Esc actions: Pro | P3 | done (defaults) |
@@ -83,7 +83,7 @@ tests (`cargo test`), and the self-tests `--selftest-snip`,
 | | `config.ini` compatible read/write, Advanced Configs | | P1 | core done (`sp-settings`; real file round-trips byte for byte) |
 | | Naming rules (date/time, window title, environment variables) | | P1 | core done (`pattern::expand`, oracle-verified) |
 | | Custom snip dialog, size/region presets | names/separators: Pro | P2 | done (the reference's dialog and preset format; also adjusts the selection from the size label) |
-| | Import of an existing Snipaste profile (config, history, groups) | | P5 | partial (config.ini shared; snip history imported from the tray menu without annotations; groups open) |
+| | Import of an existing Snipaste profile (config, history, groups) | | P5 | done (config.ini shared; tray menu: snip history with annotations, image groups) |
 | **Not implemented** | Updater, licensing / activation, trial, purchase dialogs, Tencent PC Manager channel, crash reporter, help window (docs are linked instead) | | — | by design |
 
 ## UI catalog coverage

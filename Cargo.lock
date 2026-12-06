@@ -906,7 +906,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "sp-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sp-barcode",
  "sp-cli",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "sp-barcode"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rxing",
  "sp-core",
@@ -935,15 +935,15 @@ dependencies = [
 
 [[package]]
 name = "sp-cli"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "sp-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "sp-formats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.8.9",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "sp-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "png",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "sp-ocr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rten",
  "rten-tensor",
@@ -971,14 +971,14 @@ dependencies = [
 
 [[package]]
 name = "sp-oracle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "sp-paint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sp-core",
  "sp-formats",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "sp-pin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "sp-core",
@@ -1001,14 +1001,14 @@ dependencies = [
 
 [[package]]
 name = "sp-settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sp-core",
 ]
 
 [[package]]
 name = "sp-snip"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sp-core",
  "sp-image",
@@ -1018,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "sp-text"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sp-core",
  "sp-image",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "sp-win"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sp-core",
  "sp-image",

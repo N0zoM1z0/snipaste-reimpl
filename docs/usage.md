@@ -1,5 +1,9 @@
 # Usage
 
+Releases: download `snipaste-reimpl-<version>-windows-x64.zip` from the
+GitHub releases page (program + offline OCR models) and run the exe; no
+installer. `scripts/package-release.sh` builds the same package.
+
 ## Build
 
 ```bash

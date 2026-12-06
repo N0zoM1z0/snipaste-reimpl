@@ -4,6 +4,7 @@
 
 # Local build outputs, benchmark runs, scratch images
 /build/
+/dist/
 /artifacts/local/
 
 # Never commit vendor binaries or anything derived byte-for-byte from them

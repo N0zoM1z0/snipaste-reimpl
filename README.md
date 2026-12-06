@@ -37,12 +37,16 @@ first.
 
 ## Status
 
-P0–P1 are done; the Windows application covers the core of P2–P5:
-snipping with detection, annotation and all outputs, image windows,
-tray, hotkeys, Preferences, OCR and QR/barcode recognition. Open items
-are listed per phase in [ROADMAP.md](ROADMAP.md) and per feature in
-[docs/feature-inventory.md](docs/feature-inventory.md). How to build and
-use it: [docs/usage.md](docs/usage.md).
+The Windows application covers Snipaste 2.11.2's features, Pro ones
+included: snipping with window and UI-element detection, every annotation
+tool, all outputs, image windows (zoom, rotate, crop, thumbnails,
+multi-selection, groups, animations, rich HTML), hotkeys for every action,
+hot corners, Preferences, offline OCR and QR/barcode recognition, and
+importing an existing Snipaste profile. Still open: HDR correction, the
+share panel, virtual desktops, and the macOS/Linux shells — see
+[ROADMAP.md](ROADMAP.md) and [docs/feature-inventory.md](docs/feature-inventory.md).
+How to build and use it: [docs/usage.md](docs/usage.md); releases:
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Workspace
 
